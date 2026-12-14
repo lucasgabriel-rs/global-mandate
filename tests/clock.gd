@@ -33,7 +33,7 @@ func _init() -> void:
 	_check(w3.date_string() == w.date_string(), "old save with hour opens on the same date")
 
 	# Random events: 20 years with no shock or dilemma.
-	_check(not WorldEvents.RANDOM_EVENTS, "event draw turned off")
+	_check(w.event_freq == "off", "event draw turned off by default")
 	# Texts copied from events.gd.
 	var banned := ["El Niño e seca derrubam safras; preço de grãos dispara.", "OMS declara pandemia: fronteiras fecham e atividade desaba no mundo inteiro.", "Salto em inteligência artificial eleva produtividade em economias avançadas.", "Protestos em massa tomam as ruas de "]
 	var dilemmas := ["Pandemia global", "Greve geral", "Escândalo de corrupção", "Desastre natural", "Banco sistêmico em risco", "Combustível em alta", "Alimentos caros", "Onda migratória", "Política industrial"]

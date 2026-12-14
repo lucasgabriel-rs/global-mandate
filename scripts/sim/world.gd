@@ -76,6 +76,8 @@ var _events: Array = []
 ## Day of the last foreign action, by action and country: each has a minimum interval.
 var action_used := {}
 var difficulty := "normal"
+## How often random events happen: "off", "rare" or "normal" (see WorldEvents.EVENT_RATE).
+var event_freq := "off"
 var mandates := 0
 var refresh_map := false
 var over := false
@@ -1061,7 +1063,7 @@ func to_dict() -> Dictionary:
 		"countries": cs, "markets": markets.to_dict(), "diplomacy": diplomacy.to_dict(),
 		"day_index": day_index, "year": year, "month": month, "day": day,
 		"next_ai": next_ai, "global_risk": global_risk, "global_tension": global_tension,
-		"ecb_rate": ecb_rate, "eur_rate": eur_rate, "action_used": action_used, "difficulty": difficulty,
+		"ecb_rate": ecb_rate, "eur_rate": eur_rate, "action_used": action_used, "difficulty": difficulty, "event_freq": event_freq,
 		"mandates": mandates, "months_elapsed": months_elapsed, "global_hist": global_hist,
 		"player": player.idx if player else -1, "world_gdp": _world_gdp,
 		"rng_state": rng.state, "rng_seed": rng.seed, "subdivisions": subdivisions.to_dict(),
@@ -1086,6 +1088,9 @@ func load_dict(d: Dictionary) -> void:
 	diplomacy.from_dict(d.diplomacy)
 	for k: String in ["day_index", "year", "month", "day", "next_ai", "global_risk", "global_tension", "ecb_rate", "eur_rate", "difficulty", "mandates", "months_elapsed", "global_hist"]:
 		set(k, d[k])
+	event_freq = String(d.get("event_freq", "off"))
+	if not WorldEvents.EVENT_RATE.has(event_freq):
+		event_freq = "off"
 	_world_gdp = d.world_gdp
 	rng.seed = d.rng_seed
 	rng.state = d.rng_state

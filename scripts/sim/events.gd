@@ -2,25 +2,29 @@ class_name WorldEvents
 extends RefCounted
 ## Exogenous shocks and government dilemmas. Each dilemma offers choices with real costs.
 
-## Monthly draw of shocks and dilemmas, turned off for now. The debug menu still fires each one.
-const RANDOM_EVENTS := false
+## Monthly draw of shocks and dilemmas, scaled by the player's choice (GameWorld.event_freq).
+## The debug menu fires each one regardless.
+const EVENT_RATE := {"off": 0.0, "rare": 0.5, "normal": 1.0}
+## Chance per month of a government dilemma at "normal" (about one a year).
+const DILEMMA_CHANCE := 1.0 / 12.0
 
 
 static func step_month(world: GameWorld) -> void:
 	var rng := world.rng
-	if RANDOM_EVENTS:
+	var k: float = float(EVENT_RATE.get(world.event_freq, 0.0))
+	if k > 0.0:
 		# Rare global shocks, with frequency close to the historical one.
-		if rng.randf() < 1.0 / (12.0 * 4.0):
+		if rng.randf() < 1.0 / (12.0 * 4.0) * k:
 			_drought(world)
-		if rng.randf() < 1.0 / (12.0 * 35.0) and world.year_float() > world.start_year + 2.0:
+		if rng.randf() < 1.0 / (12.0 * 35.0) * k and world.year_float() > world.start_year + 2.0:
 			_pandemic(world)
-		if rng.randf() < 1.0 / (12.0 * 9.0):
+		if rng.randf() < 1.0 / (12.0 * 9.0) * k:
 			_supply_shock(world)
-		if rng.randf() < 1.0 / (12.0 * 6.0):
+		if rng.randf() < 1.0 / (12.0 * 6.0) * k:
 			_tech_wave(world)
-		if rng.randf() < 1.0 / 14.0:
+		if rng.randf() < 1.0 / 14.0 * k:
 			_regional_disaster(world)
-		if rng.randf() < 1.0 / 18.0:
+		if rng.randf() < 1.0 / 18.0 * k:
 			_mass_protests(world)
 	# OPEC+ manages supply according to the real price.
 	var rel := world.markets.relative_price(Markets.OIL, world)
@@ -40,7 +44,7 @@ static func step_month(world: GameWorld) -> void:
 		elif world.markets.chokepoint > 0.0 and not world.diplomacy.in_war(iran.idx):
 			world.markets.chokepoint = 0.0
 			world.emit_news(TranslationServer.translate("Estreito de Ormuz reaberto ao tráfego comercial."), "economia", iran)
-	if RANDOM_EVENTS and world.governed() and rng.randf() < 1.0 / 7.0:
+	if k > 0.0 and world.governed() and rng.randf() < DILEMMA_CHANCE * k:
 		_player_dilemma(world)
 
 
