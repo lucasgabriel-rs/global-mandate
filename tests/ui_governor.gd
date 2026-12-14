@@ -61,8 +61,10 @@ func _run() -> void:
 			picker.select(i)
 			picker.item_selected.emit(i)
 	_check(unit_id >= 0, "São Paulo is on the list")
-	# Random events default to "normal"; the player's pick reaches the world.
-	_check(main._events == "normal", "random events start on normal")
+	# Interface tests start with random events off, so a dilemma window never interrupts them.
+	_check(main._events == "off", "interface tests start with random events off")
+	main.start_screen.get_node("%events_normal").pressed.emit()
+	_check(main._events == "normal", "the normal button selects normal")
 	main.start_screen.get_node("%events_rare").pressed.emit()
 	_check(main._events == "rare", "the events buttons change the choice")
 	main._start_button.pressed.emit()

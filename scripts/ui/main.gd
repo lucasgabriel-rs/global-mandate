@@ -124,6 +124,8 @@ func _ready() -> void:
 	var args := Array(OS.get_cmdline_user_args())
 	if args.any(func(a: String): return a.begins_with("--ui-")) and not args.has("--ui-menu"):
 		_build_start_screen()
+		# Tests must not depend on random events (a dilemma window would interrupt them).
+		start_screen.get_node("%events_off").pressed.emit()
 	else:
 		_build_main_menu()
 	_hide_loading()
