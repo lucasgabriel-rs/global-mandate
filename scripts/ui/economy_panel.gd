@@ -1,8 +1,10 @@
 class_name EconomyPanel
 extends VBoxContainer
-## Aba "Economia": setores, portos e aeroportos, empresas, bolsa e população, cada um em uma subaba.
+## "Economia" tab: sectors, ports and airports, companies, stock exchange, population, how it works and economic
+## information, each in a sub-tab.
 
 const SECTOR_ROW := preload("res://scenes/ui/rows/sector_row.tscn")
+const FORMULA_WINDOW := preload("res://scenes/ui/modals/formula_window.tscn")
 
 var world: GameWorld
 var _sector_rows: Array = []
@@ -12,6 +14,8 @@ var _sector_rows: Array = []
 @onready var infra: InfraPanel = %infra
 @onready var companies: CompaniesPanel = %companies
 @onready var stock: StockPanel = %stock
+@onready var _formula_buttons: GridContainer = %formula_buttons
+@onready var info: InfoPanel = %info
 
 
 func bind(w: GameWorld) -> void:
@@ -19,10 +23,31 @@ func bind(w: GameWorld) -> void:
 	infra.bind(w)
 	companies.bind(w)
 	stock.bind(w)
+	info.bind(w)
 	_tabs.tab_changed.connect(func(_i): refresh())
+	for b: Button in _formula_buttons.get_children():
+		var key := String(b.name)
+		b.pressed.connect(func(): show_formula(key))
 
 
-## Na oposição não há obra pública para tocar: a subaba de portos e aeroportos some.
+## Opens the "How it works" window of the indicator `key` with the player country's current numbers.
+func show_formula(key: String) -> Control:
+	if world == null or world.player == null:
+		return null
+	var content := FormulaExplain.build(key, world.player, world)
+	var dim: Control = FORMULA_WINDOW.instantiate()
+	var main := get_tree().current_scene
+	var host: Node = main.get("modal_root") if main != null and main.get("modal_root") != null else get_tree().root
+	host.add_child(dim)
+	(dim.get_node("%title") as Label).text = content.title
+	(dim.get_node("%formula") as Label).text = content.formula
+	(dim.get_node("%numbers") as Label).text = content.numbers
+	(dim.get_node("%body") as Label).text = content.body
+	dim.get_node("%Close").pressed.connect(dim.queue_free)
+	return dim
+
+
+## In opposition there is no public work to run: the ports and airports sub-tab disappears.
 func set_office(office: bool) -> void:
 	_tabs.set_tab_hidden(1, not office)
 	if not office and _tabs.current_tab == 1:
@@ -38,6 +63,7 @@ func refresh() -> void:
 		2: companies.refresh()
 		3: stock.refresh()
 		4: _refresh_population(world.player)
+		6: info.refresh()
 
 
 func _refresh_sectors(c: Country) -> void:
@@ -52,7 +78,7 @@ func _refresh_sectors(c: Country) -> void:
 	var biggest := 0.0
 	for i in Sectors.COUNT:
 		biggest = maxf(biggest, c.sector_share[i])
-	# Do maior para o menor, para a estrutura do país saltar aos olhos.
+	# From largest to smallest, so the country's structure jumps out.
 	var order := range(Sectors.COUNT)
 	order.sort_custom(func(a, b): return c.sector_share[a] > c.sector_share[b])
 	for pos in order.size():

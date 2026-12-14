@@ -1,31 +1,33 @@
 class_name Economy
 extends RefCounted
-## Modelo macroeconômico semiestrutural: oferta de Solow (capital, trabalho, capital humano, PTF),
-## hiato do produto com demanda agregada, curva de Phillips com expectativas parcialmente
-## ancoradas, regra de Taylor, paridade de juros/PPC no câmbio, restrição orçamentária e dívida
-## com prêmio de risco endógeno, balanço de pagamentos e ciclo de crédito.
+## Semi-structural macroeconomic model: Solow supply (capital, labor, human capital, TFP),
+## output gap with aggregate demand, Phillips curve with partially anchored expectations,
+## Taylor rule, interest-rate/PPP parity in the exchange rate, budget constraint and debt
+## with endogenous risk premium, balance of payments and credit cycle.
 
 const ALPHA := 0.36
 const DELTA := 0.05
 const DT := 1.0 / 12.0
-## Democracias consolidadas e a zona do euro têm banco central independente; o resto responde ao governo.
+## Consolidated democracies and the euro area have an independent central bank; the rest answer to the government.
 const CB_INDEPENDENT_DEM := 6.0
 const KY := 3.0
-const OKUN := 0.40
+const OKUN := 0.50
+## Okun in differences: each point of growth below trend adds this to unemployment.
+const OKUN_GROWTH := 0.50
 const KAPPA := 0.30
 const MAX_RATE := 1.2
 const RATINGS := ["AAA", "AA", "A", "BBB", "BB", "B", "CCC", "CC"]
-## Economias acima desta fatia do PIB mundial viram notícia quando entram em recessão ou mudam de nota.
+## Economies above this share of world GDP make news when they enter recession or change rating.
 const NEWS_SHARE := 0.02
-## Fundos soberanos de partida: [fração da renda de commodities, fração do superávit, saque anual máximo].
-## Noruega: toda a renda do petróleo e a regra dos 3%. China e Singapura vivem de superávits.
+## Starting sovereign funds: [share of commodity revenue, share of surplus, maximum annual withdrawal].
+## Norway: all the oil revenue and the 3% rule. China and Singapore live on surpluses.
 const SWF_POLICY := {
 	"NOR": [1.0, 0.0, 0.03], "SAU": [0.15, 0.3, 0.01], "ARE": [0.25, 0.3, 0.02], "KWT": [0.1, 0.5, 0.01],
 	"QAT": [0.2, 0.3, 0.02], "CHN": [0.0, 0.0, 0.0], "SGP": [0.0, 0.5, 0.02],
 }
-## Retorno real de longo prazo de uma carteira global; sacar acima disso come o principal.
+## Long-term real return of a global portfolio; withdrawing above it eats the principal.
 const SWF_SAFE_DRAW := 0.04
-## Controle de capitais de partida, 0-1.
+## Starting capital controls, 0-1.
 const CAP_CONTROLS := {"CHN": 0.6, "IND": 0.3, "ARG": 0.5, "VNM": 0.3}
 
 
@@ -43,7 +45,7 @@ static func init_country(c: Country, row: Dictionary, world: GameWorld) -> void:
 	c.gap = 0.0
 	c.tfp = gdp / (pow(c.capital, ALPHA) * pow(c.labor, 1.0 - ALPHA))
 	c.pc0 = gdp / c.pop
-	# PTF inicial implícita na tendência: em estado estacionário K cresce como Y.
+	# Initial TFP implied by the trend: in steady state K grows like Y.
 	c.g_tfp0 = maxf((1.0 - ALPHA) * (c.g0 - c.popg), -0.01)
 	c.inv_share0 = (DELTA + c.g0) * KY
 
@@ -57,7 +59,7 @@ static func init_country(c: Country, row: Dictionary, world: GameWorld) -> void:
 	c.cred = clampf(0.25 + 0.06 * c.dem + (0.2 if advanced else 0.0) - 0.6 * maxf(infl - 0.1, 0.0), 0.15, 0.95)
 	c.rate = row.rate / 100.0
 	c.rate_set = c.rate
-	# Juro neutro: tendência de crescimento, mais o prêmio que cada país já paga hoje.
+	# Neutral rate: trend growth, plus the premium each country already pays today.
 	c.r_n = 0.007 + 0.35 * c.g0 if advanced else 0.012 + 0.35 * c.g0
 	if infl < 0.15:
 		c.r_n = clampf(lerpf(c.r_n, c.rate - c.pi_e, 0.5), 0.003, 0.06)
@@ -68,10 +70,13 @@ static func init_country(c: Country, row: Dictionary, world: GameWorld) -> void:
 
 	c.unemp = row.unemp / 100.0
 	c.unemp_n = c.unemp
+	c.informal0 = informal_base(c.pc0 * 1000.0)
+	c.informal = c.informal0
+	c.real_wage = 1.0
 	c.dem = row.dem
 	c.peg = row.peg
 	c.cb_independent = c.dem >= CB_INDEPENDENT_DEM or c.peg == 2
-	# Bancos centrais ricos deixam o câmbio flutuar; emergentes seguram parte dos solavancos.
+	# Rich central banks let the exchange rate float; emerging ones hold back part of the jolts.
 	c.fx_lean = 0.05 if c.dem >= 7.5 else 0.3
 	c.reserves = maxf(row.res, 0.1)
 	c.swf = float(row.get("swf", 0.0))
@@ -106,8 +111,9 @@ static func init_country(c: Country, row: Dictionary, world: GameWorld) -> void:
 	c.avg_rate = clampf(c.rate * 0.6 + 0.02, 0.005, 0.25)
 	if c.iso == "JPN":
 		c.avg_rate = 0.008
-	# Dívida concessional: o serviço inicial não passa de ~1/4 da receita.
+	# Concessional debt: the initial service is at most ~1/4 of revenue.
 	c.avg_rate = minf(c.avg_rate, 0.25 * rev / maxf(c.debt_ratio, 0.01))
+	_init_debt_profile(c, advanced, pc)
 
 	var target_deficit: float = row.def / 100.0
 	var interest_gdp := c.avg_rate * c.debt_ratio
@@ -141,19 +147,20 @@ static func init_country(c: Country, row: Dictionary, world: GameWorld) -> void:
 	var score := _risk_premium(c, world)
 	c.risk = score
 	c.risk0 = score
-	c.yield_gov = c.rate + 0.005 + score
+	update_curve(c, world)
+	c.yield_gov = c.curve[TENOR_10Y]
 	c.avg_fx = minf(0.045 + score, c.avg_rate * 1.0 if c.avg_rate < 0.045 else 0.09)
 	if pc < 12000.0:
 		c.yield_mult = clampf(c.avg_rate / maxf(c.yield_gov, 0.001), 0.4, 1.0)
 
 
 static func _mil_stock_init(_c: Country, spend: float, pc: float) -> float:
-	# Ajuste PPC: países de renda baixa compram mais poder militar por dólar.
+	# PPP adjustment: low-income countries buy more military power per dollar.
 	var ppp := clampf(pow(60000.0 / maxf(pc, 500.0), 0.35), 1.0, 3.0)
 	return maxf(spend * ppp * 0.35 / 0.06, 0.1)
 
 
-## Completa o setor externo depois que os mercados de commodities foram montados.
+## Completes the external sector after the commodity markets have been set up.
 static func finish_init(c: Country, world: GameWorld) -> void:
 	var m := world.markets
 	var gdp := c.y
@@ -165,7 +172,7 @@ static func finish_init(c: Country, world: GameWorld) -> void:
 			comm_x += m.value_usd(i, net)
 		else:
 			comm_m += m.value_usd(i, -net)
-	# A tabela é aproximada: nunca deixa as exportações não-commodity abaixo de 2% do PIB.
+	# The table is approximate: it never lets non-commodity exports fall below 2% of GDP.
 	var total_x := maxf(c.x_share * gdp, comm_x + 0.02 * gdp)
 	var x_nc := total_x - comm_x
 	var m_total := total_x - c.ca0 * gdp
@@ -180,10 +187,10 @@ static func finish_init(c: Country, world: GameWorld) -> void:
 	c.imports = m_nc + comm_m
 	c.ca = c.ca0 * gdp
 	c.ca_ratio = c.ca0
-	# Parte da receita pública vem de renda de commodities (Golfo, Noruega, Angola...).
+	# Part of public revenue comes from commodity rents (Gulf, Norway, Angola...).
 	var rent := minf(comm_x * 0.55, c.tax0 * gdp * 0.75)
 	c.rent_take = rent / maxf(comm_x, 0.001)
-	# O fundo soberano fica com parte da renda e devolve o saque: o resto dos tributos fecha a conta de partida.
+	# The sovereign fund keeps part of the revenue and returns the withdrawal: the rest of the taxes closes the starting account.
 	var swf_net := c.swf * c.swf_limit - rent * c.swf_rent_share
 	c.rent_ref = rent
 	var new_tax := c.tax0 - rent / gdp - swf_net / gdp
@@ -199,7 +206,7 @@ static func finish_init(c: Country, world: GameWorld) -> void:
 	c.comm_exports = comm_x
 	for i in 5:
 		c.p_ref[i] = 1.0
-	# As contas do ano e a nota já valem no primeiro dia, antes da primeira etapa mensal.
+	# The year's accounts and the rating already apply on the first day, before the first monthly step.
 	_fiscal_flows(c)
 	c.swf_flow0 = (c.swf_in - c.swf_out) / maxf(c.y_usd(), 0.001)
 	c.res_ratio0 = c.reserves / maxf(c.y_usd(), 0.001)
@@ -225,7 +232,7 @@ static func step_month(c: Country, world: GameWorld) -> void:
 
 static func _supply(c: Country, world: GameWorld) -> void:
 	Demography.step_month(c, world)
-	# Oferta de trabalho responde à tributação da renda (elasticidade baixa).
+	# Labor supply responds to income taxation (low elasticity).
 	var tax_wedge := clampf((c.tax_income - c.tax0 * 0.45) * 0.25, -0.03, 0.08)
 	var labor := c.pop * Demography.labor_factor(c) * (1.0 - tax_wedge) * (1.0 - 0.12 * c.mobilization) * (1.0 + clampf(c.law_labor, -0.1, 0.05))
 
@@ -239,7 +246,7 @@ static func _supply(c: Country, world: GameWorld) -> void:
 	c.capital += (inv_share * c.y - DELTA * c.capital) * DT
 	c.capital = maxf(c.capital, c.y_pot * 0.8)
 
-	# Convergência: quanto mais rico em relação à própria base, menor o ganho fácil de PTF.
+	# Convergence: the richer relative to its own base, the smaller the easy TFP gain.
 	var pc_rel := (c.y / c.pop) / maxf(c.pc0, 0.001)
 	var converge := -0.006 * log(maxf(pc_rel, 0.2))
 	var edu_extra: float = c.sp_education - float(c.sp0.get("education", c.sp_education))
@@ -249,43 +256,50 @@ static func _supply(c: Country, world: GameWorld) -> void:
 	g_tfp += 0.012 * clampf(c.trade_loss, -0.3, 0.2)
 	g_tfp -= 0.012 * maxf(0.45 - c.stability, 0.0)
 	g_tfp += clampf(c.law_tfp, -0.01, 0.01)
-	# A desigualdade anda devagar até a base do país mais o que as leis empurram.
+	# Inequality moves slowly toward the country's base plus what the laws push.
 	c.inequality += (clampf(c.inequality0 + c.law_inequality, 0.2, 0.65) - c.inequality) * 0.02
 	c.human *= 1.0 + clampf(0.15 * edu_extra, -0.004, 0.006) * DT
 	c.tfp *= 1.0 + g_tfp * DT
+	c.hist["_gtfp"] = g_tfp
 	c.damage = maxf(c.damage - 0.05 * DT * c.damage - 0.01 * DT, 0.0)
-	var base := c.tfp * pow(c.capital, ALPHA) * pow(c.human * labor, 1.0 - ALPHA)
+	var base := EconFormulas.cobb_douglas(c.tfp, c.capital, c.human * labor, ALPHA)
 	c.y_pot = base * (1.0 - c.occupied * 0.85) * (1.0 - c.damage) * (1.0 + c.supply_shock) * (1.0 + Sectors.boost_total(c))
 	c.supply_shock *= 0.97
 
 
 static func _demand(c: Country, world: GameWorld) -> void:
 	var m := world.markets
-	# Política monetária atua com defasagem (média móvel de ~9 meses do juro real).
+	# Monetary policy acts with a lag (moving average of ~9 months of the real rate).
 	var r := c.rate - c.pi_e
 	c.rgap += (clampf(r - c.r_n, -0.08, 0.15) - c.rgap) * 0.11
 	var monetary := -0.45 * c.rgap
 
-	# Impulso fiscal: efeito da VARIAÇÃO da postura; a referência se adapta em ~2 anos.
+	# Fiscal impulse: effect of the CHANGE in stance; the reference adapts in ~2 years.
 	var g := c.spend_total() + c.mobilization * 0.02 + c.law_spend
 	var t := c.tax_total() + c.law_tax
-	var mult_g := 0.9 if c.gap < -0.01 else 0.5
+	# Keynesian multiplier 1/(1 − c(1 − t) + m); with a hot economy, part turns into interest and prices
+	# (crowding out). On taxes, partial Ricardian equivalence makes part of the cut turn into saving.
+	var k := EconFormulas.keynes_multiplier(EconFormulas.MPC, clampf(t, 0.05, 0.6), clampf(c.m_share, 0.02, 0.8))
+	var mult_g := k * (0.8 if c.gap < -0.01 else 0.45)
+	var mult_t := EconFormulas.tax_multiplier(EconFormulas.MPC, clampf(t, 0.05, 0.6), clampf(c.m_share, 0.02, 0.8), EconFormulas.ricardian_share(c.debt_ratio, c.debt_tol))
+	c.hist["_mult_g"] = mult_g
+	c.hist["_mult_t"] = mult_t
 	var debt_drag := clampf(1.0 - 0.5 * maxf(c.debt_ratio / c.debt_tol - 1.0, 0.0), 0.3, 1.0)
-	var fiscal := (mult_g * (g - c.g_ref) - 0.45 * (t - c.t_ref)) * debt_drag
+	var fiscal := (mult_g * (g - c.g_ref) - mult_t * (t - c.t_ref)) * debt_drag
 	c.g_ref += (g - c.g_ref) * 0.04
 	c.t_ref += (t - c.t_ref) * 0.04
 
-	# Demanda externa ponderada pelos parceiros reais + atritos de comércio.
+	# External demand weighted by real partners + trade frictions.
 	var trade := world.diplomacy.trade_channel(c, world)
 	c.ext_demand = trade.x
 	c.trade_loss += (float(trade.loss) - c.trade0 - c.trade_loss) * 0.08
 	var openness := clampf(c.x_share, 0.0, 1.0)
-	# Portos e aeroportos saturados (logistics < 1) travam parte do comércio exterior.
+	# Saturated ports and airports (logistics < 1) block part of foreign trade.
 	var ext := openness * (1.1 * c.ext_demand + 0.8 * c.trade_loss + 0.3 * clampf(c.logistics - 1.0, -0.4, 0.2))
 	var rer_effect := clampf(0.5 * openness * log(c.rer / c.rer_ref), -0.06, 0.06)
 	c.rer_ref += (c.rer - c.rer_ref) * 0.01
 
-	# Termos de troca: variação de preço ponderada pela posição líquida em cada commodity.
+	# Terms of trade: price change weighted by the net position in each commodity.
 	var tot := 0.0
 	for i in 5:
 		var rel := m.relative_price(i, world)
@@ -293,7 +307,7 @@ static func _demand(c: Country, world: GameWorld) -> void:
 		c.p_ref[i] += (rel - c.p_ref[i]) * 0.012
 		tot += net_val / maxf(c.y0 * (c.y / c.y0), 0.001) * (rel - c.p_ref[i])
 	tot = clampf(tot * 0.45, -0.08, 0.1)
-	# Escassez de chips e energia é choque de oferta mesmo para quem tem saldo neutro.
+	# Chip and energy shortages are a supply shock even for those with a neutral balance.
 	var shortage := -0.012 * maxf(log(maxf(m.relative_price(Markets.CHIP, world) / c.p_ref[Markets.CHIP], 0.1)), 0.0)
 	shortage -= 0.012 * maxf(log(maxf(m.relative_price(Markets.OIL, world) / c.p_ref[Markets.OIL], 0.1)), 0.0)
 
@@ -304,7 +318,7 @@ static func _demand(c: Country, world: GameWorld) -> void:
 	c.noise += -c.noise * 0.08 + world.rng.randfn(0.0, 0.0022)
 
 	var target := monetary + fiscal + ext + rer_effect + tot + shortage + confidence + credit + risk_drag + c.demand_shock
-	# O juro neutro já inclui a tendência; hiato positivo não se sustenta sem estímulo.
+	# The neutral rate already includes the trend; a positive gap does not sustain itself without stimulus.
 	c.gap += (clampf(target, -0.4, 0.12) - c.gap) * 0.13 + c.noise * 0.35
 	c.gap = clampf(c.gap, -0.45, 0.13)
 	c.y = c.y_pot * (1.0 + c.gap)
@@ -312,18 +326,24 @@ static func _demand(c: Country, world: GameWorld) -> void:
 
 static func _prices(c: Country, world: GameWorld) -> void:
 	var m := world.markets
-	# Âncora de expectativas: mistura meta crível com inflação observada.
+	# Expectations anchor: mixes a credible target with observed inflation.
 	var anchor := c.cred * c.pi_target + (1.0 - c.cred) * c.pi_yoy
 	c.pi_e += (anchor - c.pi_e) * 0.09
 	var mon_push := 0.0
 	if c.mon_fin > 0.0 or world.year_float() < c.default_until:
 		var financed := c.mon_fin if world.year_float() >= c.default_until else maxf(c.mon_fin, 0.5)
-		mon_push = 2.2 * financed * maxf(c.deficit / maxf(c.y_nominal(), 0.001), 0.0)
-	var core_target := c.pi_e + KAPPA * c.gap + mon_push + 0.08 * maxf(c.occupied - c.occ0, 0.0) + 0.04 * c.unrest
+		# Quantity equation M·V = P·Y: issuance makes money grow μ = (issuance/PY)·V, and with V and Y
+		# given, the price level follows. Seigniorage = ΔM/P; inflation tax = π/(1+π)·M/P.
+		mon_push = EconFormulas.monetized_money_growth(financed, c.deficit / maxf(c.y_nominal(), 0.001))
+		c.hist["_seign"] = financed * maxf(c.deficit, 0.0) / maxf(c.p, 0.001)
+	else:
+		c.hist["_seign"] = 0.0
+	c.hist["_inftax"] = EconFormulas.inflation_tax(maxf(c.pi_yoy, 0.0), c.y / EconFormulas.VELOCITY)
+	var core_target := EconFormulas.phillips(c.pi_e, KAPPA, c.gap, mon_push + 0.08 * maxf(c.occupied - c.occ0, 0.0) + 0.04 * c.unrest)
 	c.pi_core += (clampf(core_target, -0.03, 6.0) - c.pi_core) * 0.11
-	# Inflação em moeda dos insumos importados passa ao índice como choque de nível.
+	# Local-currency inflation of imported inputs passes to the index as a level shock.
 	var poor := clampf(1.0 - c.gdp_pc() / 30000.0, 0.0, 1.0)
-	# Peso da matéria-prima no índice: repasse parcial ao varejo, maior em países pobres.
+	# Weight of raw materials in the index: partial pass-through to retail, larger in poor countries.
 	var w_energy := 0.025
 	var w_food := 0.015 + 0.07 * poor
 	var hist_oil: float = c.hist.get("_poil", m.price[Markets.OIL])
@@ -335,8 +355,8 @@ static func _prices(c: Country, world: GameWorld) -> void:
 	var e_last: float = c.hist.get("_e", c.e)
 	var depr := log(c.e / e_last)
 	c.hist["_e"] = c.e
-	# Só a depreciação acima da paridade de poder de compra gera repasse adicional.
-	var ppp_trend := (log(1.0 + c.pi_core) - log(1.0 + world.usa.pi_core)) * DT
+	# Only depreciation above purchasing power parity generates additional pass-through.
+	var ppp_trend := log(1.0 + EconFormulas.ppp_depreciation(c.pi_core, world.usa.pi_core)) * DT
 	var openness := clampf(c.m_share + 0.08, 0.05, 0.7)
 	var passthrough := 0.35 * openness / 0.3
 	var shock := w_energy * d_oil + w_food * d_food + clampf(passthrough, 0.05, 0.5) * (depr - ppp_trend)
@@ -347,11 +367,11 @@ static func _prices(c: Country, world: GameWorld) -> void:
 	if c.p_hist.size() > 13:
 		c.p_hist = c.p_hist.slice(c.p_hist.size() - 13)
 	c.pi_yoy = c.p / c.p_hist[0] - 1.0
-	# Credibilidade se ganha devagar e se perde rápido.
+	# Credibility is gained slowly and lost fast.
 	var miss := absf(c.pi_yoy - c.pi_target)
 	var d_cred := 0.004 if miss < 0.015 else -clampf((miss - 0.015) * 0.03, 0.0, 0.015)
 	d_cred -= c.mon_fin * 0.015
-	# Plano de estabilização: juro real alto com recessão sinaliza compromisso.
+	# Stabilization plan: high real rate with recession signals commitment.
 	if c.pi_yoy > 0.2 and c.rate - c.pi_e > 0.03:
 		d_cred += 0.012
 	c.cred = clampf(c.cred + d_cred, 0.08, 0.97)
@@ -367,7 +387,9 @@ static func _monetary(c: Country, world: GameWorld) -> void:
 	if c.rate_manual and not c.cb_independent:
 		c.rate += (c.rate_set - c.rate) * 0.5
 		return
-	var target := c.r_n + c.pi_e + 0.6 * (c.pi_yoy - c.pi_target) + 0.5 * c.gap
+	# Taylor rule with the level of π in expectations and the reaction to the deviation of current inflation:
+	# i = r* + πe + 0.6·(π − π*) + 0.5·gap.
+	var target := EconFormulas.taylor(c.r_n, c.pi_e, c.pi_target, c.gap, 0.6, 0.5) + 0.6 * (c.pi_yoy - c.pi_e)
 	target = clampf(target, 0.0, MAX_RATE)
 	c.rate += (target - c.rate) * 0.14
 
@@ -385,10 +407,10 @@ static func _exchange(c: Country, world: GameWorld) -> void:
 	c.rer = c.e * us.p / c.p
 
 
-## Câmbio flutuante. Paridade descoberta: i = i* + Δeᵉ + prêmio de risco, então a depreciação esperada é
-## i - i* - prêmio. O nível pula para que o retorno esperado em moeda forte se iguale; o banco central
-## vende ou compra reservas para segurar parte do movimento; capital foge quando o risco sobe e a
-## dolarização tira força do juro.
+## Floating exchange rate. Uncovered parity: i = i* + Δeᵉ + risk premium, so expected depreciation is
+## i - i* - premium. The level jumps so that the expected return in hard currency equalizes; the central bank
+## sells or buys reserves to hold back part of the move; capital flees when risk rises and
+## dollarization takes strength away from the interest rate.
 static func _float_exchange(c: Country, world: GameWorld) -> void:
 	var us := world.usa
 	var yusd := c.y_usd()
@@ -397,15 +419,18 @@ static func _float_exchange(c: Country, world: GameWorld) -> void:
 	c.uip_dep = c.rate - us.rate - premium
 	var rd := (c.rate - c.pi_e - c.r_n) - (us.rate - us.pi_e - us.r_n)
 	var ppp := log(c.p / us.p)
-	# O fundo soberano aplica fora: a renda que ele guarda não entra no mercado de câmbio.
+	# The sovereign fund invests abroad: the revenue it keeps does not enter the foreign exchange market.
 	var fund := (c.swf_in - c.swf_out) / maxf(c.e, 0.001) / maxf(yusd, 0.001) - c.swf_flow0
 	var target := ppp - 1.1 * (1.0 - 0.6 * c.dollarization) * clampf(rd, -0.15, 0.2) - 0.7 * clampf(c.ca_ratio - c.ca0 - fund, -0.2, 0.2)
+	# Balassa-Samuelson: whoever gains productivity faster than the US appreciates the real exchange rate.
+	c.hist["_bs"] = float(c.hist.get("_bs", 0.0)) + EconFormulas.balassa_samuelson(float(c.hist.get("_gtfp", c.g_tfp0)), 0.0, float(us.hist.get("_gtfp", us.g_tfp0)), 0.0) * DT
+	target -= float(c.hist["_bs"])
 	target += 1.6 * clampf(c.risk - c.risk0, -0.03, 0.4) + 0.6 * clampf(world.global_risk - 0.2, -0.2, 0.8) * (0.0 if c.debt_tol > 0.9 else 0.25)
 	target += 0.8 * c.cap_flight / maxf(yusd, 0.001)
 	var le := log(c.e)
 	var pressure := (target - le) * 0.10
-	# Intervenção: o banco central segura o desvio, não a tendência que a inflação já explica, e só vende
-	# o que as reservas permitem (3 meses de importação = folga plena).
+	# Intervention: the central bank holds back the deviation, not the trend that inflation already explains, and only sells
+	# what the reserves allow (3 months of imports = full slack).
 	var dev := pressure - (c.pi_yoy - us.pi_yoy) * DT
 	var lean := clampf(c.fx_lean, 0.0, 1.0)
 	var cover := c.reserves / maxf(c.imports / 12.0, 0.001)
@@ -413,8 +438,8 @@ static func _float_exchange(c: Country, world: GameWorld) -> void:
 		lean *= clampf(cover / 3.0, 0.0, 1.0)
 	var held := 0.8 * lean * dev
 	var sold := held * yusd * 0.6 + c.cap_flight * lean * DT
-	# Fora das crises, quem intervém recompõe (ou devolve) devagar o colchão de partida, que cresce com o
-	# PIB em dólar. No câmbio livre o banco central não mexe nas reservas.
+	# Outside crises, whoever intervenes slowly rebuilds (or returns) the starting cushion, which grows with
+	# GDP in dollars. With a free exchange rate the central bank does not touch reserves.
 	sold -= (c.res_ratio0 * yusd - c.reserves) * 0.15 * DT * clampf(c.fx_lean / 0.3, 0.0, 1.0)
 	sold = minf(sold, c.reserves)
 	c.reserves = maxf(c.reserves - sold, 0.0)
@@ -423,7 +448,7 @@ static func _float_exchange(c: Country, world: GameWorld) -> void:
 	c.e = exp(le)
 
 
-## Fuga de capitais (anualizada, US$ bi) e dolarização, que sobe rápido com inflação alta e desce devagar.
+## Capital flight (annualized, US$ bn) and dollarization, which rises fast with high inflation and falls slowly.
 static func _capital_flight(c: Country, world: GameWorld, yusd: float) -> void:
 	var fear := (c.risk - c.risk0) * 8.0 + 3.0 * maxf(c.pi_yoy - 0.15, 0.0) + 0.5 * maxf(world.global_risk - 0.3, 0.0) + 0.5 * maxf(c.uip_dep * -1.0 - 0.05, 0.0)
 	c.cap_flight = clampf(fear, 0.0, 1.0) * 0.06 * yusd * (1.0 - 0.85 * clampf(c.cap_controls, 0.0, 1.0)) * (1.0 + c.dollarization)
@@ -434,10 +459,14 @@ static func _capital_flight(c: Country, world: GameWorld, yusd: float) -> void:
 static func _external(c: Country, world: GameWorld) -> void:
 	var m := world.markets
 	var yusd := c.y_usd()
-	var rer_log := clampf(log(c.rer), -1.0, 1.0)
-	var x_nc := c.x_share * yusd * (1.0 + 0.6 * rer_log) * (1.0 + 1.2 * c.ext_demand) * (1.0 + clampf(c.trade_loss, -0.9, 0.5))
+	# J curve: volumes react to the real exchange rate with a lag, the dollar value reacts at once.
+	# No longo prazo vale Marshall-Lerner (εx + εm = 1,1 > 1).
+	var rer_j := EconFormulas.lagged_rer(float(c.hist.get("_rer_j", c.rer)), c.rer)
+	c.hist["_rer_j"] = rer_j
+	var rer_log := clampf(log(rer_j), -1.0, 1.0)
+	var x_nc := c.x_share * yusd * (1.0 + EconFormulas.ELAST_X * rer_log) * (1.0 + 1.2 * c.ext_demand) * (1.0 + clampf(c.trade_loss, -0.9, 0.5))
 	var tariff_cut := clampf(1.0 - 1.6 * c.tariff, 0.3, 1.0)
-	var m_nc := c.m_share * yusd * (1.0 - 0.5 * rer_log) * (1.0 + 1.3 * c.gap) * tariff_cut * (1.0 + 0.5 * clampf(c.trade_loss, -0.9, 0.5))
+	var m_nc := c.m_share * yusd * (1.0 - EconFormulas.ELAST_M * rer_log) * (1.0 + 1.3 * c.gap) * tariff_cut * (1.0 + 0.5 * clampf(c.trade_loss, -0.9, 0.5))
 	var comm_x := 0.0
 	var comm_m := 0.0
 	var sanctions_disc := 1.0 - 0.25 * world.diplomacy.sanction_pressure(c)
@@ -455,16 +484,16 @@ static func _external(c: Country, world: GameWorld) -> void:
 	c.ca = c.exports - c.imports - fx_interest * 0.6 + c.ca_resid * (yusd / maxf(c.y0, 0.001)) + c.aid_flow - c.reparations
 	c.ca_ratio = c.ca / maxf(yusd, 0.001)
 
-	# Reservas: âncora absorve o balanço; flutuante intervém pouco.
+	# Reserves: the peg absorbs the balance; a float intervenes little.
 	var cap_flow := 0.0
 	if c.peg == 1:
 		_capital_flight(c, world, yusd)
 		cap_flow = clampf((c.rate - world.usa.rate - c.risk * 0.5) * 2.0, -0.08, 0.08) * yusd * (1.0 - 0.7 * c.cap_controls)
-		# Na âncora o banco central compra e vende tudo que for preciso ao câmbio fixo.
+		# Under the peg the central bank buys and sells whatever is needed at the fixed rate.
 		c.fx_interv = -(c.ca + cap_flow) * 0.5 + c.cap_flight
 		c.reserves += (c.ca + cap_flow - c.cap_flight * 2.0) * 0.5 * DT
 	elif c.peg == 0:
-		# Flutuante: o câmbio e o capital estrangeiro fecham o balanço; a intervenção sai em `_float_exchange`.
+		# Float: the exchange rate and foreign capital close the balance; the intervention comes out in `_float_exchange`.
 		c.reserves += c.ca * 0.08 * (1.0 if c.ca > 0.0 else 0.0) * DT
 	c.reserves = maxf(c.reserves, 0.0)
 	if c.peg == 1 and c.reserves < c.imports / 12.0 * 0.7 and c.ca < 0.0:
@@ -482,6 +511,8 @@ static func _break_peg(c: Country, world: GameWorld) -> void:
 
 static func _fiscal(c: Country, world: GameWorld) -> void:
 	var yn := c.y_nominal()
+	var b0 := c.debt_ratio
+	var d0 := c.debt_loc + c.debt_fx * c.e
 	_fiscal_flows(c)
 
 	var no_market := world.year_float() < c.default_until
@@ -501,11 +532,11 @@ static func _fiscal(c: Country, world: GameWorld) -> void:
 	c.debt_ratio = (c.debt_loc + c.debt_fx * c.e) / maxf(yn, 0.001)
 
 	c.risk = _risk_premium(c, world)
-	c.yield_gov = c.rate + 0.005 + c.risk
-	# Dívida rola em ~6 anos: o custo médio segue o rendimento de mercado com atraso.
-	c.avg_rate += (c.yield_gov * c.yield_mult - c.avg_rate) * DT / 6.0
-	c.avg_fx += ((world.usa.rate + 0.005 + minf(c.risk, 0.25)) * c.yield_mult - c.avg_fx) * DT / 6.0
+	_roll_debt(c, world)
 	_fund_month(c, world)
+	_debt_dynamics(c, b0, d0, yn)
+	if c != world.governed():
+		_fiscal_reaction(c)
 	var old_rating := c.rating
 	c.rating = _rating_for(c)
 	if c.rating != old_rating and old_rating != "D" and world.year_float() >= c.default_until and _newsworthy(c, world):
@@ -515,26 +546,30 @@ static func _fiscal(c: Country, world: GameWorld) -> void:
 	_check_default(c, world)
 
 
-## Receita, gasto, juros e déficit do ano, a partir das alíquotas e do gasto em vigor. Consome o dinheiro
-## avulso do mês (normas, estatais, obras).
+## Revenue, spending, interest and deficit of the year, from the tax rates and spending in force. Consumes the loose
+## money of the month (norms, state companies, works).
 static func _fiscal_flows(c: Country) -> void:
 	var yn := c.y_nominal()
 	var yn_pot := c.y_pot * c.p
 	var tax_rate := c.tax_total()
-	# Curva de Laffer: acima de ~48% a evasão corrói a arrecadação. Elasticidade cíclica de 1,1.
-	var collection := clampf(1.0 - 2.2 * maxf(tax_rate - 0.48, 0.0) ** 1.3, 0.55, 1.0) * (1.0 - clampf(c.law_evasion, -0.05, 0.3)) * Corruption.collection_factor(c)
+	# Laffer curve: the taxable base shrinks with (1 − t)^ε (ε = 0.3, peak at t* ≈ 77%), measured from the starting
+	# burden. Cyclical elasticity of 1.1.
+	var collection := clampf(EconFormulas.laffer_base(tax_rate, c.tax0), 0.55, 1.1) * (1.0 - clampf(c.law_evasion, -0.05, 0.3)) * Corruption.collection_factor(c)
+	collection *= 1.0 - 0.5 * clampf(c.informal - c.informal0, -0.1, 0.4)
 	var tax_rev := tax_rate * yn * (1.0 + 0.1 * c.gap) * collection
 	var rent := c.comm_exports * c.e * c.rent_take
 	var tariff_rev := c.tariff * c.imports * c.e * 0.7
 	c.revenue = tax_rev + rent + tariff_rev + c.aid_flow * c.e * 0.85 + (c.law_rev_bucket + c.extra_rev_bucket) * 12.0 * c.e
 
 	var prog := yn_pot * (c.sp_health + c.sp_education + c.sp_infra + c.sp_defense + c.sp_admin)
-	# Estabilizador automático: gasto social sobe quando há desemprego.
+	# Automatic stabilizer: social spending rises when there is unemployment.
 	var social := c.sp_social * yn_pot * (1.0 + 2.0 * clampf(c.unemp - c.unemp_n, -0.03, 0.2))
-	# Aposentadorias: mais idosos que no início pesam no gasto social.
+	# Pensions: more elderly people than at the start weigh on social spending.
 	social += Demography.pension_extra(c) * yn_pot
 	var war_cost := c.mobilization * 0.035 * yn_pot
-	c.interest = c.debt_loc * c.avg_rate + c.debt_fx * c.e * c.avg_fx
+	# Fixed-rate bonds pay the nominal coupon; indexed ones pay the real rate plus inflation accrual (accrual basis).
+	var il := c.debt_loc * c.debt_il_share
+	c.interest = (c.debt_loc - il) * c.avg_rate + il * (c.avg_real + c.pi_yoy) + c.debt_fx * c.e * c.avg_fx
 	c.spending = prog + social + war_cost + c.interest + c.reparations * c.e + (c.law_spend_bucket + c.extra_spend_bucket) * 12.0 * c.e
 	c.law_rev_bucket = 0.0
 	c.law_spend_bucket = 0.0
@@ -544,8 +579,8 @@ static func _fiscal_flows(c: Country) -> void:
 	_fund_flows(c, rent)
 
 
-## Aportes e saques do fundo soberano no ano, em moeda local. O saque segue a regra (fração do saldo) e,
-## quando a renda de commodities cai abaixo da média, cobre parte da queda até mais meio limite.
+## Sovereign fund contributions and withdrawals in the year, in local currency. The withdrawal follows the rule (share of the balance) and,
+## when commodity revenue falls below the average, covers part of the fall up to another half limit.
 static func _fund_flows(c: Country, rent: float) -> void:
 	c.swf_in = 0.0
 	c.swf_out = 0.0
@@ -560,8 +595,8 @@ static func _fund_flows(c: Country, rent: float) -> void:
 	c.deficit = c.spending - c.revenue
 
 
-## Um mês do fundo: aporte, saque e retorno da carteira global, 60% ações (segue a bolsa americana do
-## mês anterior) e 40% títulos (juro americano). Sacar acima do retorno seguro tira aprovação.
+## One month of the fund: contribution, withdrawal and return of the global portfolio, 60% stocks (follows the US market of
+## the previous month) and 40% bonds (US rate). Withdrawing above the safe return takes away approval.
 static func _fund_month(c: Country, world: GameWorld) -> void:
 	c.rent_ref += (c.comm_exports * c.e * c.rent_take - c.rent_ref) * DT / 3.0
 	if not c.swf_active and c.swf <= 0.0:
@@ -581,6 +616,146 @@ static func _fund_month(c: Country, world: GameWorld) -> void:
 	c.swf_pain = clampf((draw - SWF_SAFE_DRAW) * 1.5, 0.0, 0.12) if c.swf > 1.0 else 0.0
 
 
+# --- Public debt: yield curve, bonds and rollover ---
+
+## Tenors of the yield curve, in years.
+const TENORS := [0.25, 1.0, 2.0, 5.0, 10.0, 30.0]
+const TENOR_10Y := 4
+## Scale (years) at which the curve moves from the short to the long rate (Nelson-Siegel factor).
+const CURVE_TAU := 2.0
+const TERM_PREMIUM := 0.004
+## Countries with a large part of the debt indexed to inflation.
+const IL_SHARE := {"BRA": 0.4, "CHL": 0.6, "ISR": 0.45, "COL": 0.3, "MEX": 0.15, "GBR": 0.25, "ARG": 0.3, "URY": 0.4, "TUR": 0.15, "ZAF": 0.2, "USA": 0.08, "FRA": 0.1, "ITA": 0.1, "SWE": 0.15, "AUS": 0.07, "CAN": 0.05}
+const MATURITY := {"GBR": 14.0, "JPN": 9.0, "USA": 6.0, "MEX": 8.0, "BRA": 4.0, "TUR": 4.0, "ARG": 4.0, "CHE": 9.0}
+
+
+static func _init_debt_profile(c: Country, advanced: bool, pc: float) -> void:
+	c.debt_il_share = IL_SHARE.get(c.iso, 0.05 if advanced else (0.08 if pc > 8000.0 else 0.0))
+	# Poor countries' debt is mostly official lending, with a long maturity.
+	var m := 7.5 if advanced else (5.5 if pc > 8000.0 else (5.0 if pc > 3000.0 else 9.0))
+	c.debt_maturity = MATURITY.get(c.iso, m)
+	c.debt_mat0 = c.debt_maturity
+	c.avg_real = clampf(c.avg_rate - c.pi_e, -0.01, 0.12)
+
+
+static func _h(t: float) -> float:
+	var x := t / CURVE_TAU
+	return (1.0 - exp(-x)) / x
+
+
+## Average expected inflation up to tenor t: starts at the current expectation and converges to the target
+## as central bank credibility anchors the long horizon.
+static func expected_inflation(c: Country, t: float) -> float:
+	var long := clampf(lerpf(c.pi_e, c.pi_target, c.cred), -0.01, 3.0)
+	return long + (c.pi_e - long) * _h(t)
+
+
+## Nominal curve (two-factor Nelson-Siegel). Long end from the Fisher effect:
+## i = r + πᵉ, plus term and credit risk premia.
+static func update_curve(c: Country, _world: GameWorld) -> void:
+	var short := c.rate + 0.7 * c.risk
+	var long := c.r_n + expected_inflation(c, 30.0) + TERM_PREMIUM + c.risk
+	var out := PackedFloat32Array()
+	out.resize(TENORS.size())
+	for i in TENORS.size():
+		out[i] = maxf(long + (short - long) * _h(TENORS[i]), -0.01)
+	c.curve = out
+
+
+## Nominal yield at tenor t, interpolated on the curve.
+static func yield_at(c: Country, t: float) -> float:
+	if c.curve.is_empty():
+		return c.yield_gov
+	if t <= TENORS[0]:
+		return c.curve[0]
+	for i in range(1, TENORS.size()):
+		if t <= TENORS[i]:
+			var k: float = (t - TENORS[i - 1]) / (TENORS[i] - TENORS[i - 1])
+			return lerpf(c.curve[i - 1], c.curve[i], k)
+	return c.curve[TENORS.size() - 1]
+
+
+## Real rate at tenor t (inverted Fisher: r = i − πᵉ).
+static func real_yield_at(c: Country, t: float) -> float:
+	return yield_at(c, t) - expected_inflation(c, t)
+
+
+## Each month 1/maturity of the debt falls due, refinanced at today's rates. The market only accepts short
+## bonds when risk rises, and the average maturity shortens.
+static func _roll_debt(c: Country, world: GameWorld) -> void:
+	update_curve(c, world)
+	c.yield_gov = c.curve[TENOR_10Y]
+	var m := maxf(c.debt_maturity, 0.5)
+	var f := DT / m
+	var y_new := yield_at(c, m)
+	c.avg_rate += (y_new * c.yield_mult - c.avg_rate) * f
+	c.avg_real += (clampf(real_yield_at(c, m), -0.02, 0.3) * c.yield_mult - c.avg_real) * f
+	var usd := yield_at(world.usa, m) if world.usa != c else y_new
+	c.avg_fx += ((usd + minf(c.risk, 0.25)) * c.yield_mult - c.avg_fx) * f
+	var target := c.debt_mat0 * clampf(1.0 - 2.5 * c.risk, 0.3, 1.0)
+	c.debt_maturity += (target - m) * f
+	c.rollover = (c.debt_loc + c.debt_fx * c.e) * (1.0 - exp(-1.0 / m))
+
+
+## How much of the debt falls due in each of the next years (nominal local currency).
+static func maturities(c: Country, years := 5) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	var d := c.debt_loc + c.debt_fx * c.e
+	var m := maxf(c.debt_maturity, 0.5)
+	for k in years:
+		out.append(d * (exp(-k / m) - exp(-(k + 1) / m)))
+	return out
+
+
+## Breaks down the monthly change of the debt-to-GDP ratio by the exact identity
+## Δb = (i − g)/(1 + g)·b − primary balance + adjustment (exchange rate, money issuance, defaults).
+static func _debt_dynamics(c: Country, b0: float, _d0: float, yn: float) -> void:
+	if c._yn_prev <= 0.0:
+		c._yn_prev = yn
+		return
+	var g := yn / c._yn_prev - 1.0
+	var i := c.interest * DT / maxf(b0 * c._yn_prev, 0.001)
+	var snow := debt_snowball(b0, i, g)
+	var pb := (c.revenue - (c.spending - c.interest)) * DT / maxf(yn, 0.001)
+	var change := c.debt_ratio - b0
+	var a: Dictionary = c._dyn_acc
+	a.snowball += snow
+	a.primary += pb
+	a.change += change
+	a.adjust += change - snow + pb
+	a.n += 1
+	if a.n >= 12:
+		c.debt_dyn = {"snowball": a.snowball, "primary": a.primary, "adjust": a.adjust, "change": a.change}
+		c._dyn_acc = {"snowball": 0.0, "primary": 0.0, "adjust": 0.0, "change": 0.0, "n": 0}
+	c._yn_prev = yn
+
+
+## Snowball effect: (r − g)/(1 + g)·b.
+static func debt_snowball(b: float, r: float, g: float) -> float:
+	return (r - g) / (1.0 + g) * b
+
+
+## Bohn rule for AI governments: with debt above tolerance, the primary balance reacts and discretionary
+## spending is cut gradually; once debt is back below, the cut is undone.
+const FISCAL_KEYS := ["sp_social", "sp_health", "sp_education", "sp_infra", "sp_admin"]
+
+
+static func _fiscal_reaction(c: Country) -> void:
+	var yn := maxf(c.y_nominal(), 0.001)
+	var pb := (c.revenue - (c.spending - c.interest)) / yn
+	var excess := c.debt_ratio / maxf(c.debt_tol, 0.1) - 0.85
+	var pb_target := clampf(0.06 * excess, -0.02, 0.035)
+	var gap := pb_target - pb
+	for key in FISCAL_KEYS:
+		var base: float = c.sp0.get(key.trim_prefix("sp_"), c.get(key))
+		var v: float = c.get(key)
+		if excess > 0.0 and gap > 0.0:
+			v = maxf(v * (1.0 - minf(gap, 0.04) * 0.15), base * 0.65)
+		elif excess < -0.1 and v < base:
+			v += (base - v) * 0.01
+		c.set(key, v)
+
+
 static func _risk_premium(c: Country, world: GameWorld) -> float:
 	var ratio := c.debt_ratio / maxf(c.debt_tol, 0.1)
 	var r := 0.003
@@ -590,7 +765,7 @@ static func _risk_premium(c: Country, world: GameWorld) -> float:
 	r += 0.04 * maxf(0.5 - c.stability, 0.0)
 	var cover := c.reserves / maxf(c.imports / 12.0, 0.001)
 	r += 0.006 * maxf(3.0 - cover, 0.0) * (0.0 if c.peg == 2 else 1.0)
-	# Um fundo soberano grande é colchão: paga a dívida externa se for preciso. Controle de capitais assusta.
+	# A large sovereign fund is a cushion: it pays the external debt if needed. Capital controls scare.
 	r -= 0.02 * clampf(c.swf / maxf(c.y_usd(), 0.001), 0.0, 1.5)
 	r += 0.004 * c.cap_controls
 	r += Corruption.risk_extra(c)
@@ -606,8 +781,8 @@ static func _risk_premium(c: Country, world: GameWorld) -> float:
 	return clampf(r, 0.0, 0.6)
 
 
-## A nota só muda quando o risco passa do limite com folga de 20%: agências não oscilam todo mês, e
-## um país perto de um limite não troca de nota a cada solavanco do risco global.
+## The rating only changes when risk passes the threshold with a 20% margin: agencies do not oscillate every month, and
+## a country near a threshold does not change rating at every jolt of global risk.
 static func _rating_for(c: Country) -> String:
 	var now := RATINGS.find(c.rating)
 	if now < 0:
@@ -635,7 +810,7 @@ static func _rating_from(s: float) -> String:
 static func _check_default(c: Country, world: GameWorld) -> void:
 	if world.year_float() < c.default_until:
 		return
-	# Juro real sobre a receita: inflação corrói a dívida local, e isso conta.
+	# Real interest on revenue: inflation erodes local debt, and that counts.
 	var erosion := maxf(c.pi_yoy, 0.0) * c.debt_loc
 	var burden := maxf(c.interest - erosion, 0.0) / maxf(c.revenue, 0.001)
 	var fx_ratio := c.debt_fx * c.e / maxf(c.y_nominal(), 0.001)
@@ -674,13 +849,13 @@ static func apply_imf(c: Country, world: GameWorld) -> void:
 	var loan := c.y_usd() * 0.08
 	c.reserves += loan
 	c.debt_fx += loan * 0.6
-	# Parte do programa reestrutura dívida antiga e reduz o peso de juros.
+	# Part of the program restructures old debt and reduces the weight of interest.
 	c.debt_loc *= 0.92
 	c.debt_fx *= 0.92
 	c.yield_mult = maxf(c.yield_mult * 0.8, 0.35)
 	c.avg_rate *= 0.85
 	c.imf_program = 36.0
-	# Condicionalidade: ajuste fiscal e câmbio flutuante.
+	# Conditionality: fiscal adjustment and a floating exchange rate.
 	c.sp_social *= 0.94
 	c.sp_admin *= 0.9
 	c.sp_infra *= 0.92
@@ -692,9 +867,8 @@ static func apply_imf(c: Country, world: GameWorld) -> void:
 
 
 static func _labor_and_politics(c: Country, world: GameWorld) -> void:
-	var u_target := c.unemp_n + c.law_unemp - OKUN * c.gap + 0.25 * c.mobilization * -0.1
-	c.unemp += (clampf(u_target, 0.005, 0.5) - c.unemp) * 0.1
-	# Histerese: desemprego prolongado eleva a taxa natural.
+	_labor_market(c, world)
+	# Hysteresis: prolonged unemployment raises the natural rate.
 	c.unemp_n += (c.unemp - c.unemp_n) * 0.002
 
 	if c.imf_program > 0.0:
@@ -732,15 +906,51 @@ static func _labor_and_politics(c: Country, world: GameWorld) -> void:
 	c.conf += (clampf(0.35 + 0.4 * c.stability + 2.5 * clampf(growth - c.g0, -0.1, 0.05) - 1.2 * clampf(c.risk - c.risk0, 0.0, 0.3), 0.05, 1.0) - c.conf) * 0.08
 	Corporate.update_index(c, world, growth)
 
-	# Regimes fechados podem cair por golpe; democracias vão às urnas.
+	# Closed regimes may fall by coup; democracies go to the polls.
 	var yf := world.year_float()
-	# Na oposição, a eleição do país do jogador continua sendo tratada pelo mundo.
-	if c != world.player:
+	# In opposition, the election of the player's country is still handled by the world.
+	if c != world.player or world.governor != null:
 		if c.dem >= 4.0 and yf >= c.next_election:
 			_ai_election(c, world)
 		elif c.dem < 4.0 and c.stability < 0.14 and world.rng.randf() < 0.012:
 			_ai_coup(c, world)
 	world.check_player_politics(c)
+
+
+## Labor market: Okun's law, real wage and informality.
+static func _labor_market(c: Country, world: GameWorld) -> void:
+	# Okun in levels (gap) and in differences (growth below trend), with layoffs faster than hiring.
+	# Where informality is large, part of the shock turns into odd jobs, not open unemployment.
+	var cushion := 1.0 - 0.5 * clampf(c.informal0, 0.0, 0.8)
+	var slack := -OKUN * c.gap * (1.4 if c.gap < 0.0 else 1.0)
+	var growth_gap := clampf(c.g0 - c.growth_yoy(), -0.06, 0.15)
+	slack += OKUN_GROWTH * growth_gap
+	var u_target := c.unemp_n + c.law_unemp + slack * cushion - 0.025 * c.mobilization
+	var speed := 0.14 if u_target > c.unemp else 0.07
+	c.unemp += (clampf(u_target, 0.005, 0.45) - c.unemp) * speed
+	var u_gap := c.unemp - c.unemp_n
+
+	# Informality: grows with unemployment, with a minimum wage above productivity and with law rigidity.
+	var inf_target := c.informal0 + 0.6 * clampf(u_gap, -0.03, 0.2) + 0.25 * maxf(c.minwage_ratio - 0.8, 0.0)
+	inf_target += 0.5 * clampf(c.law_evasion, -0.05, 0.3)
+	c.informal += (clampf(inf_target, 0.02, 0.9) - c.informal) * 0.03
+
+	# Real wage: follows labor productivity, falls with labor market slack and with inflation above expected
+	# (adjustments come late). A high minimum wage pulls the base up, informality pulls it down.
+	var productivity := (c.y / maxf(c.pop * (1.0 - c.unemp), 0.001)) / maxf(c.pc0 / (1.0 - c.unemp_n), 0.001)
+	var w_target := productivity * (1.0 - 1.2 * clampf(u_gap, -0.03, 0.2)) * (1.0 + 0.04 * clampf(c.minwage_ratio - 0.5, -0.3, 0.7))
+	w_target *= 1.0 - 0.3 * (c.informal - c.informal0)
+	c.real_wage += (maxf(w_target, 0.2) - c.real_wage) * 0.03
+	c.real_wage *= 1.0 - clampf(c.pi_yoy - c.pi_e, -0.05, 0.5) * DT * 0.5
+	c.real_wage = clampf(c.real_wage, 0.2, 5.0)
+	if c == world.player and u_gap > 0.03 and c.unemp > 0.08 and world.rng.randf() < 0.05:
+		world.emit_news(TranslationServer.translate("Desemprego em %s chega a %.1f%%; demissões se espalham.") % [c.name, c.unemp * 100.0], "economia", c)
+
+
+## Starting informality from GDP per capita (US$): ~10% in rich countries, ~40% in middle income, ~60% in poor ones.
+static func informal_base(gdp_pc_usd: float) -> float:
+	var f := clampf(log(maxf(gdp_pc_usd, 1.0) / 1000.0) / log(60.0), 0.0, 1.0)
+	return clampf(0.75 - 0.65 * f, 0.08, 0.8)
 
 
 static func _ai_election(c: Country, world: GameWorld) -> void:
@@ -763,7 +973,7 @@ static func _ai_coup(c: Country, world: GameWorld) -> void:
 
 
 static func _credit_cycle(c: Country, world: GameWorld) -> void:
-	# Ciclo de crédito (Schularick-Taylor): juro real baixo por muito tempo infla o crédito.
+	# Credit cycle (Schularick-Taylor): a low real rate for too long inflates credit.
 	var push := -0.5 * c.rgap + 0.4 * (c.growth_yoy() - c.g0) + 0.02 * (c.conf - 0.6)
 	c.credit_gap += (push - 0.14 * c.credit_gap) * DT
 	c.crisis_cooldown = maxf(c.crisis_cooldown - DT, 0.0)
@@ -780,7 +990,7 @@ static func banking_crisis(c: Country, world: GameWorld) -> void:
 	c.credit_gap = -0.1
 	c.crisis_cooldown = 8.0
 	c.conf = maxf(c.conf - 0.2, 0.05)
-	c.debt_loc += c.y_nominal() * severity * 1.2  # socorro aos bancos entra na dívida pública
+	c.debt_loc += c.y_nominal() * severity * 1.2  # bank rescue enters public debt
 	world.global_risk = clampf(world.global_risk + 0.5 * sqrt(c.y_usd() / world.world_gdp()), 0.0, 1.0)
 	world.emit_news(TranslationServer.translate("Crise bancária em %s: crédito congela e o Tesouro socorre bancos.") % c.name, "crise", c)
 
@@ -789,7 +999,7 @@ static func _newsworthy(c: Country, world: GameWorld) -> bool:
 	return c == world.player or c.y_usd() > world.world_gdp() * NEWS_SHARE
 
 
-## Recessão, inflação e juros do jogador viram manchete; de outras grandes economias, só a recessão.
+## Recession, inflation and interest of the player make headlines; for other large economies, only recession.
 static func _macro_news(c: Country, world: GameWorld) -> void:
 	var g := c.growth_yoy()
 	var s: PackedFloat32Array = c.hist.get("growth", PackedFloat32Array())
@@ -806,7 +1016,7 @@ static func _macro_news(c: Country, world: GameWorld) -> void:
 		for limit: float in [0.1, 0.25, 0.5, 1.0]:
 			if c.pi_yoy > limit and infl[infl.size() - 1] <= limit:
 				world.emit_news(TranslationServer.translate("Inflação em %s passa de %s ao ano.") % [c.name, UiKit.pct(limit, 0)], "crise" if limit >= 0.25 else "economia", c)
-	# O banco central anuncia quando o juro já andou meio ponto desde o último anúncio.
+	# The central bank announces when the rate has moved half a point since the last announcement.
 	if c.rate_said < 0.0:
 		c.rate_said = c.rate
 	elif absf(c.rate - c.rate_said) >= 0.005:
@@ -822,8 +1032,8 @@ static func _record(c: Country, world: GameWorld) -> void:
 	_push_series(c)
 
 
-## O ponto de partida de cada gráfico, para nenhum aparecer vazio no primeiro mês. O PIB real ("y") já
-## entra no início e mede o crescimento em 12 meses; não pode repetir.
+## The starting point of each chart, so none appears empty in the first month. Real GDP ("y") already
+## enters at the start and measures growth over 12 months; it must not repeat.
 static func record_start(c: Country) -> void:
 	_push_series(c)
 
@@ -833,6 +1043,8 @@ static func _push_series(c: Country) -> void:
 	c.push_hist("growth", c.growth_yoy())
 	c.push_hist("infl", c.pi_yoy)
 	c.push_hist("unemp", c.unemp)
+	c.push_hist("real_wage", c.real_wage)
+	c.push_hist("informal", c.informal)
 	c.push_hist("debt", c.debt_ratio)
 	c.push_hist("rate", c.rate)
 	c.push_hist("deficit", c.deficit / maxf(c.y_nominal(), 0.001))

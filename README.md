@@ -47,13 +47,27 @@ Each window is dragged by its title bar and resized by its bottom-right corner. 
 
 The top bar shows the date, the speed buttons, the main indicators and the party fund. The news feed sits in the bottom-left corner and the map modes in the top-left corner.
 
+## Governor mode
+
+Instead of a whole country, you can govern one of its first-level units (a state, province or region). Pick a country on the start screen and choose a unit from the list below its name; only countries with at least two first-level units offer it.
+
+A unit is not sovereign. There is no foreign policy, currency, trade or armed forces, and no national legislation: the **union** (the country the unit belongs to) keeps running on the AI. You get the **Unit panel**, the **Unit budget**, **Relations with the Union** and, after losing office, the **Party directory**.
+
+- **Office title.** The name of your office belongs to the unit type: governor for states, mayor for municipalities and cities, and any name you give to a type you create (Divisions window, field next to the type name).
+- **Competences.** `data/competences.json` says who decides health, education, public security, infrastructure and taxes in each country: the unit, the union, or both. Federal countries (Brazil, the US and others) give the unit a say in most areas; the rest are treated as unitary, and their regions decide very little. Budget sliders for areas the union keeps are locked.
+- **Money.** The unit's GDP, population and revenue are derived from the union's, in one direction only: nothing the unit does changes the national accounts. The union sends monthly transfers that depend on how close your party is to the party in power; you can ask for extra money every six months, with a chance that grows with affinity and approval.
+- **Elections.** In a democratic union you face the vote every mandate. If you lose, you stay in the game as president of your party's directory in the unit: it holds a share of the party fund, criticizes the incumbent and campaigns for the next vote, and answers to the national party line (a leader far from it is vetoed as a candidate). The union has no unit elections when it is a dictatorship.
+- **Change of union.** If the unit passes to another country, the new union keeps you or removes you by the political compass (your position against the party in power). In a democracy you pick the party you join, and if you were removed you continue as directory president. In a dictatorship, being removed ends the game, and staying means joining the ruling party. If the unit is cut, you follow the part that holds the capital; if the unit ceases to exist, the game ends.
+
+There is no state assembly or state legislation yet, so the motion of censure is off and the legislative center is closed in this mode.
+
 ## Time
 
 At normal speed (1x) one game day passes per real second; at 2x, two days, and at 4x, four. The game has no hours: the top bar shows only the date. Next to the buttons, the bar shows the actual rate in days per second, in red if it is far from the expected value. The economy is calculated once a month, on the 1st, for every country at the same time, together with commodity prices and global risk; wars, parliament and the AI's decisions move day by day.
 
 The **+7 dias** and **+30 dias** buttons run the same daily simulation without waiting for the clock and show a summary with the country's indicators and the news of the period. A decision that comes up midway pauses the skip, which resumes after you answer.
 
-Random events (drought, pandemic, disasters, protests, technology boom, supply shock and government dilemmas) are turned off for now, in `RANDOM_EVENTS` in `events.gd`, and can be triggered from the debug menu. AI decisions (including proposals and threats to the player), elections, economic crises computed by the model and daily market moves are still active.
+Random events (drought, pandemic, disasters, protests, technology boom, supply shock and government dilemmas) are chosen on the start screen: off, rare or normal (about one government dilemma a year; the default). The choice is saved with the game. A governor receives the global shocks and the news but no dilemmas yet. The debug menu can still trigger each event by hand. AI decisions (including proposals and threats to the player), elections, economic crises computed by the model and daily market moves are still active.
 
 ## Economy
 
@@ -270,9 +284,36 @@ All menus are scenes in `scenes/ui/`, opened and edited in Godot:
 - `rows/`: rows repeated in lists, such as news, party, minister, unit and sector.
 - `theme.tres`: general theme. The slider images are in `assets/ui/`.
 
-Texts, sizes, colors and positions can be changed freely in the editor. Scripts find nodes by unique name (`%`), so renaming a node marked with `%` requires changing the name in the script. Nodes with a prefix, such as `top_gdp`, `slider_tax_income`, `dossier_pop` or `action_war`, receive values by name and can be moved anywhere in the same scene. The parts of the dossier that only appear for another country are in the `foreign_only` group, and the parts of the party choice that only appear at the start are in `at_start_only`. Windows are children of the desk in `hud.tscn`, and their order there is their index in the dock.
+Texts, sizes, colors and positions can be changed freely in the editor. Scripts find nodes by unique name (`%`), so renaming a node marked with `%` requires changing the name in the script. The title of a `TabContainer` tab is the node name, or `metadata/_tab_name` when set (the translation key stays the Portuguese title). Nodes with a prefix, such as `top_gdp`, `slider_tax_income`, `dossier_pop` or `action_war`, receive values by name and can be moved anywhere in the same scene. The parts of the dossier that only appear for another country are in the `foreign_only` group, and the parts of the party choice that only appear at the start are in `at_start_only`. Windows are children of the desk in `hud.tscn`, and their order there is their index in the dock.
 
 Some texts change during the game: what the script writes into a label, such as values and country names, replaces the scene text. Charts, portraits, compasses and countryballs are drawn by script and appear empty in the editor. The debug menu commands are generated from the list in `debug_menu.gd`.
+
+## Code structure
+
+| Folder | Content |
+| --- | --- |
+| `scripts/sim/` | The simulation: world, economy, politics, legislation, diplomacy. No nodes and no autoloads: it runs on worker threads and from headless test scripts, where autoloads do not exist. `scripts/sim/codes/` has the legal codes. |
+| `scripts/ui/` | Scripts of the interface scenes in `scenes/`. |
+| `scripts/autoload/` | Autoload singletons (below). |
+| `tests/`, `tools/` | Tests (see Tests) and generators: data builders, `extract_pot.gd`, `run_tests.sh`. |
+
+Identifiers, node names, file names, comments and test names are in English. The texts the player sees keep their Portuguese `msgid` (it is the key of `locale/*.po`).
+
+### Autoloads
+
+Autoloads are registered in `project.godot` and hold state or services that the whole interface shares, instead of passing them from window to window:
+
+| Autoload | What it is for |
+| --- | --- |
+| `Game` | The match in progress: `Game.world` is the current world. `Main` sets it when a match starts, loads or restarts, and emits `world_changed`. |
+| `SaveService` | The save file: its path (interface tests use their own file, so they never touch the player's save), the safe write (temporary file, check, backup copy) and the read with fallback to the backup. |
+| `GameSettings` | Video and interface options (window mode, vsync, interface scale), saved in `user://settings.cfg`; also starts the language on launch. |
+
+The language is `Lang`, a static class and not an autoload: the simulation reads it (number format, `Lang.tr_if`) and the simulation cannot depend on autoloads. Everything else (`UiKit`, `GameData`, the catalogs) is a static class with constants, which does not need a singleton.
+
+### Save compatibility
+
+The save keeps some Portuguese ids so that old saves load without migration: norm types and fields (`emenda`, `constituicao`, `ementa`...), legal code ids (`tributario`, `penal`, `trabalhista`...), block and statement ids and their field names (`tr_irpf_topo`, `aliquota`...), the keys of `Country.code_stats` and of the code items, and the chat contact keys (`pais:ISO`, `partido:ID`). They are data, not identifiers; renaming any of them needs a migration in `load_dict`.
 
 ## Exporting
 
@@ -291,7 +332,8 @@ There are 170 countries with their own GDP, population, debt, inflation, interes
 - **Monetary policy:** Taylor rule, the euro zone with a common ECB, dollar pegs that can break.
 - **Exchange rate:** purchasing power parity, real interest rate differential, current account, uncovered interest parity and risk premium, with central bank intervention, capital flight, capital controls and dollarization.
 - **Sovereign wealth funds:** commodity revenue and surpluses saved abroad, a withdrawal rule and a cushion against commodity price falls.
-- **Public finances:** taxes with a Laffer curve and tax evasion, automatic stabilizers, debt in local currency and in dollars, endogenous risk premium, credit rating, IMF and default.
+- **Labor market:** Okun's law in level and growth form (layoffs come faster than hiring), hysteresis in the natural rate, a real wage that follows labor productivity and falls with slack and inflation surprises, a minimum wage whose Kaitz index cuts jobs above ~60% of the median wage, and an informal sector that grows with unemployment and a high minimum wage and shrinks the tax base.
+- **Public finances:** taxes with a Laffer curve and tax evasion, automatic stabilizers, a yield curve built from the Fisher effect (i = r + πᵉ), fixed-rate, inflation-linked and dollar bonds with an average maturity that must be rolled over, the exact debt identity Δb = (r − g)/(1 + g)·b − primary balance, endogenous risk premium, credit rating, IMF and default. AI governments tighten the primary balance when debt passes their tolerance.
 - **Trade:** gravity-based bilateral matrix, changed by tariffs, agreements, sanctions and wars.
 - **Commodities:** oil, gas, grains, metals and chips with supply by country, stocks and OPEC+.
 - **Financial crises:** credit cycle that produces banking crises and global contagion.
@@ -305,9 +347,9 @@ On top of this runs geopolitics: bilateral relations, alliances, sanctions, wars
 - Borders: Natural Earth (public domain), via the `world-atlas` package. `tools/build_map.mjs` generates `data/map.json`.
 The raw files live in `tools/raw/`, outside the repository. You only need to download them to regenerate `data/`; the game runs without them.
 - Subnational units: Natural Earth admin-1 10m (public domain). `tools/build_admin1.mjs` generates `data/admin1.json` from `tools/raw/ne_10m_admin_1.geojson`, which the game does not use directly. Names follow the source, untranslated, and the assignment of disputed territories follows the de facto control the source adopts. Municipalities and other levels below the first are not included.
-- Municipalities of Brazil: IBGE mesh published by the `tbrugz/geodata-br` project (CC0). `tools/build_municipios.mjs` generates `data/municipios.json` from `tools/raw/geojs-100-mun.json`. The mesh has 5,564 municipalities, fewer than the current 5,570: those created after it appear inside their original municipality.
-- Limits: `tools/clip_units.gd` clips the states by the country outline and the municipalities by the state, with areas and lines. Units entirely outside the outline, such as islands the map does not have, become a small marker on the nearest edge. To generate everything from scratch, run `build_map.mjs`, `build_admin1.mjs`, `build_municipios.mjs` and that script, in this order.
-- National capitals: Natural Earth populated places 10m (public domain). `tools/build_capitais.mjs` generates `data/capitais.json`, with Portuguese names from its own table, typed from memory, and corrections where the source marks several capitals or the largest city. For disputed capitals, such as Jerusalem, the game follows the source. Run this script before `clip_units.gd`.
+- Municipalities of Brazil: IBGE mesh published by the `tbrugz/geodata-br` project (CC0). `tools/build_municipalities.mjs` generates `data/municipalities.json` from `tools/raw/geojs-100-mun.json`. The mesh has 5,564 municipalities, fewer than the current 5,570: those created after it appear inside their original municipality.
+- Limits: `tools/clip_units.gd` clips the states by the country outline and the municipalities by the state, with areas and lines. Units entirely outside the outline, such as islands the map does not have, become a small marker on the nearest edge. To generate everything from scratch, run `build_map.mjs`, `build_admin1.mjs`, `build_municipalities.mjs` and that script, in this order.
+- National capitals: Natural Earth populated places 10m (public domain). `tools/build_capitals.mjs` generates `data/capitals.json`, with Portuguese names from its own table, typed from memory, and corrections where the source marks several capitals or the largest city. For disputed capitals, such as Jerusalem, the game follows the source. Run this script before `clip_units.gd`.
 - Ports and airports: `data/infra.json`, main facilities of each country with approximate capacity. Companies: `data/companies.json`, large real companies of the main economies with approximate figures. Flags: `data/flags.json`.
 - Economy and armed forces: `data/countries.csv`, approximate 2024 values typed from memory for game purposes.
 
@@ -321,7 +363,9 @@ Each day's simulation, saving, loading and starting the game run on other thread
 
 ## Tests
 
-Headless tests run as scripts and print `RESULTADO: N falhas` (`falhas: N` for `policy.gd`). Interface tests run the game with a flag and save screenshots to the folder given in `--shots`.
+`tools/run_tests.sh [sim|ui|all] [filter]` runs the whole suite and prints one line per test.
+
+Headless tests run as scripts and print `RESULT: N failures`. Interface tests run the game with a flag and save screenshots to the folder given in `--shots`.
 
 ```bash
 godot --headless --path . -s tests/legislation.gd
@@ -333,33 +377,38 @@ godot --path . -- --ui-legislation --shots=/tmp/shots
 
 | Headless (`-s tests/X.gd`) | What it covers |
 | --- | --- |
-| `scenes.gd` | Opens every scene and rejects repeated names under the same parent. |
 | `policy.gd` | Checks the effect of each player lever against a control. |
 | `calibrate.gd` | Prints world indicators and populations by age group year by year (`-- 15 42`), with optional `taiwan` and `hormuz` scenarios. |
 | `economy_health.gd` | Long runs of the world economy within sane bounds. |
 | `demography.gd` | Starting age structures, ageing, labor supply, pensions, migration and old saves. |
+| `debt.gd` | Yield curve, Fisher effect, fixed-rate, inflation-linked and dollar bonds, maturities and rollover, and the debt identity Δb = (r − g)/(1 + g)·b − primary balance. |
 | `sectors.gd`, `infra.gd`, `corporate.gd` | Sectors, ports and airports, companies and the stock exchange. |
 | `legislation.gd` | Laws, legislative process, party fund, polls, amendments and block dragging. |
-| `code_tributario.gd`, `code_penal_civil.gd`, `code_trabalho_eleicoes.gd`, `direitos.gd` | Each legal code: starting text, changes by bill, revocation and monthly effects. |
+| `code_tax.gd`, `code_penal_civil.gd`, `code_labor_electoral.gd`, `rights.gd` | Each legal code: starting text, changes by bill, revocation and monthly effects. |
 | `fx_swf.gd` | Central bank intervention, capital flight and controls, dollarization, interest parity, sovereign funds (starting balances, returns, withdrawal rule, commodity cushion, risk and approval) and the Exchange Law. |
 | `politics.gd` | Parties, parliament, votes, elections and the character creator. |
 | `statecraft.gd` | Opposition, politicians, compass, ministers and conversations. |
 | `society.gd` | Age and death, elections, plebiscite, units with formal procedure, ministries, end of career, conversations and treaties. |
 | `world_ai.gd` | Lets the world run on its own and prints what happened. |
-| `clock.gd`, `capitals.gd`, `borders.gd`, `subdivisions.gd` | Clock and day skips, capitals, borders and wars, subnational units. |
+| `save_compat.gd` | Loads saves written by v0.1.2 (`tests/fixtures`, government and opposition): same country, date, fund, norms, parties and diplomacy; the simulation keeps running; save and load round trip. |
+| `clock.gd`, `capitals.gd`, `borders.gd`, `subdivisions.gd` | Clock and day skips, capitals, borders and wars, subnational units and the office title of each type. |
+| `competences.gd`, `governor.gd` | Governor mode: the competences table, the state's derived economy and budget (with no feedback into the country), transfers and funding requests, roles, saves, unit elections, the party directory, change of union by compass and the life cycle of the governed unit. |
 
 | Interface (`-- --ui-X --shots=DIR`) | What it covers |
 | --- | --- |
 | `--ui-desk` | Dock and floating windows: open, bring to front, drag, resize, minimize, centered opening and small screens. |
 | `--ui-legislation`, `--ui-society` | Legislative center, code cards, filtered library, expected effects, step tracker, amendments and society systems. |
 | `--ui-economy`, `--ui-infra`, `--ui-corporate`, `--ui-econ-audit` | Economy windows (including Currency with reserves and the sovereign fund), population, infrastructure, companies and stock exchange. |
-| `--ui-creator` | Countryball creator, with male and female portraits and names, and a gallery of every country's countryball (`galeria_bandeiras.png`). |
+| `--ui-creator` | Countryball creator, with male and female portraits and names, and a gallery of every country's countryball (`gallery_flags.png`). |
 | `--ui-menu` | Main menu and settings window: the four buttons, saved options and the way into the country choice. |
 | `--ui-locale` | Switches to English and Spanish and takes screenshots of the start screen, HUD, legislative center and block editor. |
 | `--ui-politics`, `--ui-statecraft` | Politics and statecraft through the interface. |
 | `--ui-opposition` | Starts in opposition and checks the dock, badge, window names and locked government windows; switches to government and back (also when losing office with a window open), with screenshots of both modes. |
+| `--ui-governor` | Starts as the governor of a state: the unit list on the start screen, the dock and windows of the role, office title, budget, transfers and the party directory after a defeat. |
 | `--ui-clock`, `--ui-capitals`, `--ui-divisions`, `--ui-borders` | Clock, capitals, drawing units and borders with clicks on the map. |
 | `--ui-debug` | Presses every debug menu command, one at a time. |
 | `--ui-threads`, `--ui-profile` | Threading and timing. |
+| `--ui-saves` | The same old saves through Load Game in the start menu and in the pause menu, the backup fallback, and a save and load round trip. |
+| `--ui-scenes` | Opens every scene and rejects repeated names under the same parent. |
 | `--ui-layout` | Records the position and style of each control on every screen in `layout.txt`, with a screenshot of each. Running it before and after changing a scene shows what moved. |
 | `--ui-test` | Plays on its own through the interface and saves screenshots. |

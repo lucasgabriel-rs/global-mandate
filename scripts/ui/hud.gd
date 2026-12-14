@@ -1,7 +1,7 @@
 class_name Hud
 extends Control
-## Interface de jogo: barra superior, painel do governo, dossiê do país selecionado,
-## noticiário e seletor de modos de mapa.
+## Game interface: top bar, government panel, dossier of the selected country,
+## news feed and map mode selector.
 
 signal speed_requested(speed: int)
 signal menu_requested
@@ -21,7 +21,7 @@ signal skip_requested(days: int)
 const NEWS_ITEM := preload("res://scenes/ui/rows/news_item.tscn")
 const LIST_BUTTON := preload("res://scenes/ui/rows/list_button.tscn")
 const WAR_CARD := preload("res://scenes/ui/rows/war_card.tscn")
-## Campos da aba em que cada controle mexe na hora, sem passar pelo orçamento.
+## Fields of the tab that each control changes immediately, without going through the budget.
 const DIRECT_SLIDERS := ["mon_fin", "rate_set", "mobilization"]
 
 var world: GameWorld
@@ -46,14 +46,14 @@ var _syncing := false
 var _wars_sig := ""
 var _partners_tick := 0
 var _tick := 0
-## A janela do centro legislativo vem depois das dez do governo.
+## The legislative center window comes after the ten government ones.
 const LEGISLATION_WINDOW := 10
 
 var _divisions_tab := -1
 var _politics_tab := -1
 var _cabinet_tab := -1
-## Último papel aplicado às janelas: 1 governo, 0 oposição, -1 ainda nenhum (força a aplicar ao ligar uma partida).
-var _office_shown := -1
+## Last role applied to the windows (see GameWorld.role), empty when none yet: forces applying when a match starts.
+var _role_shown := ""
 var _hover_country: Country
 var _hover_unit := -1
 
@@ -63,7 +63,7 @@ var _hover_unit := -1
 @onready var _skip_title: Label = %skip_title
 @onready var _skip_body: Label = %skip_body
 @onready var _player_name: Label = %player_name
-## As janelas flutuantes do governo; o índice de cada uma é o das antigas abas.
+## The government's floating windows; the index of each is that of the old tabs.
 @onready var _desk: WindowDesk = %desk
 @onready var _dock: Dock = %dock
 @onready var _dossier: PanelContainer = %dossier
@@ -85,8 +85,13 @@ var _hover_unit := -1
 @onready var _leader_name: Label = %leader_name
 @onready var _politics: PoliticsPanel = %politics
 @onready var _cabinet: CabinetPanel = %cabinet
-@onready var _oposicao: OppositionPanel = %oposicao
+@onready var _opposition: OppositionPanel = %opposition
+@onready var _state: StatePanel = %state
+@onready var _state_budget: StateBudget = %state_budget
+@onready var _union: UnionPanel = %union
+@onready var _directory: DirectoryPanel = %directory
 @onready var economy: EconomyPanel = %economy
+@onready var debt_panel: DebtPanel = %debt
 @onready var _banner: PanelContainer = %banner
 @onready var _banner_label: Label = %banner_label
 
@@ -97,13 +102,13 @@ func _ready() -> void:
 	_divisions_tab = _tab_of(_divisions)
 	_politics_tab = _tab_of(_politics)
 	_cabinet_tab = _tab_of(_cabinet)
-	_set_mode_style("politico")
+	_set_mode_style("political")
 
 
-## Os valores que o jogo atualiza são achados pelo nome do nó, então dá para movê-los na cena à vontade.
+## The values the game updates are found by node name, so they can be moved in the scene freely.
 func _collect(from: Node) -> void:
 	for n: Node in from.get_children():
-		# Janelas e dock são cenas próprias; o conteúdo do HUD pode morar dentro delas.
+		# Windows and dock are their own scenes; the HUD content can live inside them.
 		if n.owner != self:
 			_collect(n)
 			continue
@@ -147,13 +152,13 @@ func _connect_buttons() -> void:
 		_commodity_labels.append(get_node("%%commodity_%d" % i))
 	%Menu.pressed.connect(menu_requested.emit)
 	%skip_close.pressed.connect(func(): _skip_card.visible = false)
-	%EditarPersonagem.pressed.connect(character_requested.emit)
+	%EditCharacter.pressed.connect(character_requested.emit)
 	_desk.tab_changed.connect(_on_tab_changed)
 	_dock.desk = _desk
 	_dock.item_pressed.connect(_on_dock_item)
 	_cabinet.pick_requested.connect(func(post): minister_pick_requested.emit(post))
-	_oposicao.politics_requested.connect(func(): _desk.open(_politics_tab))
-	_oposicao.legislation_requested.connect(func(): legislation_requested.emit())
+	_opposition.politics_requested.connect(func(): _desk.open(_politics_tab))
+	_opposition.legislation_requested.connect(func(): legislation_requested.emit())
 	_politics.party_requested.connect(func(): party_requested.emit())
 	_politics.legislation_requested.connect(func(): legislation_requested.emit())
 	_politics.corruption_requested.connect(func(): corruption_requested.emit())
@@ -165,24 +170,24 @@ func _connect_buttons() -> void:
 	for key: String in _sliders:
 		(_sliders[key] as HSlider).value_changed.connect(_on_slider.bind(key))
 		_sliders[key].set_meta("tip", _sliders[key].tooltip_text)
-	%LegislarTributos.pressed.connect(tax_law_requested.emit)
-	%LegislarTarifa.pressed.connect(tax_law_requested.emit)
-	%PedirSocorroAoFMI.pressed.connect(_on_imf)
-	%AlternarRegraDeTaylorJuro.pressed.connect(_on_toggle_taylor)
-	%AlternarFlutuanteAncoraNoDolar.pressed.connect(_on_toggle_peg)
+	%LegislateTaxes.pressed.connect(tax_law_requested.emit)
+	%LegislateTariff.pressed.connect(tax_law_requested.emit)
+	%AskImfBailout.pressed.connect(_on_imf)
+	%ToggleTaylorRule.pressed.connect(_on_toggle_taylor)
+	%TogglePeg.pressed.connect(_on_toggle_peg)
 	for key: String in _mode_buttons:
 		(_mode_buttons[key] as Button).pressed.connect(_on_mode.bind(key))
 	%dossier_close.pressed.connect(func():
 		map.select(null)
 		show_country(null))
 	(_dossier_dyn.talk as Button).pressed.connect(func(): talk_requested.emit(selected))
-	%ProporTratado.pressed.connect(func(): treaty_requested.emit(selected))
+	%ProposeTreaty.pressed.connect(func(): treaty_requested.emit(selected))
 	_politics.election_requested.connect(func(): election_requested.emit())
 	for act: String in _action_buttons:
 		(_action_buttons[act] as Button).pressed.connect(_on_action.bind(act))
 
 
-# --- Avanço de dias ----------------------------------------------------------------
+# --- Advancing days ----------------------------------------------------------------
 
 func refresh_clock() -> void:
 	if world:
@@ -227,7 +232,7 @@ func show_skip_summary(days: int, before: Dictionary, news: Array) -> void:
 		lines.append(tr("Nenhum acontecimento no noticiário."))
 	else:
 		lines.append(tr("%d acontecimento(s) no noticiário:") % news.size())
-		# Guerras e crises primeiro: são o que muda o rumo do jogo.
+		# Wars and crises first: they are what changes the course of the game.
 		var ordered := news.filter(func(n): return n[1] in ["guerra", "crise"]) + news.filter(func(n): return not n[1] in ["guerra", "crise"])
 		for n: Array in ordered.slice(0, 6):
 			lines.append("• " + String(n[0]))
@@ -264,8 +269,12 @@ func bind(w: GameWorld, m: MapView) -> void:
 	_divisions.bind(w, m)
 	_politics.bind(w)
 	_cabinet.bind(w)
-	_oposicao.bind(w)
-	_office_shown = -1
+	_opposition.bind(w)
+	_state.bind(w)
+	_state_budget.bind(w)
+	_union.bind(w)
+	_directory.bind(w)
+	_role_shown = ""
 	economy.bind(w)
 	border.bind(w, m)
 	refresh_leader()
@@ -293,7 +302,7 @@ func set_speed_display(s: int) -> void:
 
 # --- Barra superior ------------------------------------------------------------
 
-# --- Painel do governo ---------------------------------------------------------
+# --- Government panel ---------------------------------------------------------
 
 func _on_tab_changed(_i: int) -> void:
 	if map:
@@ -306,7 +315,7 @@ func _on_dock_item(item: DockItem) -> void:
 		agenda_requested.emit()
 		return
 	if item.action == "legislation":
-		# O centro é montado de novo a cada abertura; clicar com ele na frente minimiza.
+		# The center is rebuilt on every opening; clicking it when it is in front minimizes it.
 		if _desk.is_open(LEGISLATION_WINDOW) and _desk.current_tab == LEGISLATION_WINDOW:
 			_desk.toggle(LEGISLATION_WINDOW, _dock.item_center(item))
 		else:
@@ -337,7 +346,7 @@ func start_drawing() -> void:
 	_divisions.start_drawing()
 
 
-## O gasto muda na hora, salvo se uma lei obrigar o valor; aí o controle fica travado.
+## Spending changes immediately, unless a law requires the value; then the control is locked.
 func _on_slider(v: float, key: String) -> void:
 	if not _syncing and world and world.player and world.in_office:
 		if key in DIRECT_SLIDERS:
@@ -392,7 +401,7 @@ func _on_toggle_peg() -> void:
 	refresh(true)
 
 
-# --- Dossiê do país selecionado --------------------------------------------------
+# --- Dossier of the selected country --------------------------------------------------
 
 func show_country(c: Country) -> void:
 	debug.set_target(c)
@@ -403,7 +412,7 @@ func show_country(c: Country) -> void:
 	refresh(true)
 
 
-## As partes que só valem para outro país ficam no grupo foreign_only da cena.
+## The parts that only apply to another country stay in the scene's foreign_only group.
 func _build_dossier_for(c: Country) -> void:
 	_dossier_built_for = c
 	if c == null:
@@ -544,10 +553,10 @@ func _set_mode_style(key: String) -> void:
 		b.add_theme_color_override("font_color", UiKit.ACCENT if on else UiKit.TEXT)
 		b.add_theme_stylebox_override("normal", UiKit.panel_style(Color(0.08, 0.13, 0.17, 0.95), UiKit.ACCENT if on else UiKit.LINE, 3, 5))
 	var legends := {
-		"politico": "", "relacoes": tr("vermelho hostil · verde amigo · azul aliado"),
-		"crescimento": "-3% a +8%", "inflacao": "0% a 30%+", "desemprego": "2% a 22%",
-		"divida": tr("relativa ao limite do país"), "renda": tr("US$ 300 a 90 mil per capita"),
-		"estabilidade": tr("vermelho instável"), "militar": tr("em relação aos EUA"),
+		"political": "", "relations": tr("vermelho hostil · verde amigo · azul aliado"),
+		"growth": "-3% a +8%", "inflation": "0% a 30%+", "unemployment": "2% a 22%",
+		"debt": tr("relativa ao limite do país"), "income": tr("US$ 300 a 90 mil per capita"),
+		"stability": tr("vermelho instável"), "military": tr("em relação aos EUA"),
 	}
 	_legend.text = "  " + str(legends.get(key, ""))
 
@@ -620,7 +629,7 @@ func _process(delta: float) -> void:
 			_toast.visible = false
 
 
-# --- Atualização -----------------------------------------------------------------
+# --- Update -----------------------------------------------------------------------
 
 func _sync_sliders() -> void:
 	var c := world.player
@@ -638,7 +647,7 @@ func _sync_sliders() -> void:
 	_syncing = false
 
 
-## Mostra o valor em vigor e trava o que uma lei obriga. Leis e eventos também mudam esses campos.
+## Shows the value in force and locks what a law requires. Laws and events also change these fields.
 func _sync_budget_sliders(c: Country) -> void:
 	var was_syncing := _syncing
 	_syncing = true
@@ -652,20 +661,24 @@ func _sync_budget_sliders(c: Country) -> void:
 	_syncing = was_syncing
 
 
-## Mostra só o que cabe ao papel do jogador. Nós da cena marcam o que é de cada papel pelos grupos
-## gov_only (só no governo), opposition_only (só na oposição) e foreign_only (só no dossiê de outro país);
-## role_text troca o texto (ou o título da janela, ou o nome do ícone do dock) pelo metadado
-## opposition_text enquanto o jogador está na oposição. Janelas de outro papel fecham e não abrem.
+## Shows only what suits the player's role. Scene nodes mark what belongs to each role through the groups
+## gov_only (government only), opposition_only (opposition only), governor_only and unit_opposition_only (the two roles
+## of governor mode), unit_only (both of them), sovereign_only (hidden while governing a unit) and foreign_only (only in another country's dossier);
+## role_text swaps the text (or the window title, or the dock icon name) for the metadata
+## opposition_text while the player is in opposition. Windows of the other role close and do not open.
 func _apply_role() -> void:
 	var office := world.in_office
+	var role := world.role()
 	var foreign: bool = world.player != null and selected != null and selected != world.player
 	var seen := {}
-	for group: String in ["gov_only", "opposition_only", "foreign_only"]:
+	for group: String in ["gov_only", "opposition_only", "governor_only", "unit_opposition_only", "unit_only", "sovereign_only", "foreign_only"]:
 		for n: Node in get_tree().get_nodes_in_group(group):
 			if seen.has(n) or not is_ancestor_of(n):
 				continue
 			seen[n] = true
-			var shown := not (n.is_in_group("gov_only") and not office) and not (n.is_in_group("opposition_only") and office) and not (n.is_in_group("foreign_only") and not foreign)
+			var shown := not (n.is_in_group("gov_only") and role != "head") and not (n.is_in_group("opposition_only") and role != "opposition") \
+				and not (n.is_in_group("governor_only") and role != "governor") and not (n.is_in_group("unit_opposition_only") and role != "unit_opposition") \
+				and not (n.is_in_group("unit_only") and world.governor == null) and not (n.is_in_group("sovereign_only") and world.governor != null) and not (n.is_in_group("foreign_only") and not foreign)
 			if n is FloatWindow:
 				var w: FloatWindow = n
 				w.locked = not shown
@@ -682,14 +695,17 @@ func _apply_role() -> void:
 		n.set(prop, n.get_meta("office_text" if office else "opposition_text"))
 
 
-## No governo tudo fica à disposição; na oposição, os controles só mostram o que a IA decide.
+## In government everything is available; in opposition, the controls only show what the AI decides.
 func _refresh_office() -> void:
 	var office := world.in_office
 	if world.player:
-		_player_name.text = world.player.name if office else tr("%s · oposição") % world.player.name
-	if int(office) == _office_shown:
+		if world.governor != null:
+			_player_name.text = "%s · %s" % [world.governor.unit(world).get("name", world.player.name), world.office_title() if world.governor.in_office else tr("Presidente do diretório")]
+		else:
+			_player_name.text = world.player.name if office else tr("%s · oposição") % world.player.name
+	if world.role() == _role_shown:
 		return
-	_office_shown = int(office)
+	_role_shown = world.role()
 	_apply_role()
 	economy.set_office(office)
 	for key: String in _sliders:
@@ -748,9 +764,17 @@ func _refresh_top(c: Country) -> void:
 	t.unemp.text = UiKit.pct(c.unemp)
 	t.debt.text = UiKit.pct(c.debt_ratio, 0)
 	t.debt.add_theme_color_override("font_color", UiKit.RED if c.debt_ratio > c.debt_tol else UiKit.TEXT)
-	t.approval.text = "%d%%" % int(c.approval * 100.0)
-	t.approval.add_theme_color_override("font_color", UiKit.RED if c.approval < 0.4 else (UiKit.GREEN if c.approval > 0.55 else UiKit.TEXT))
+	var approval := c.approval
+	if world.governor != null and c == world.player:
+		approval = world.governor.approval
+		var gdp := maxf(world.governor.gdp(world), 0.001)
+		t.gdp.text = UiKit.money(gdp)
+		t.debt.text = UiKit.pct(world.governor.debt / gdp, 0)
+	t.approval.text = "%d%%" % int(approval * 100.0)
+	t.approval.add_theme_color_override("font_color", UiKit.RED if approval < 0.4 else (UiKit.GREEN if approval > 0.55 else UiKit.TEXT))
 	var balance := -c.deficit / maxf(c.y_nominal(), 0.001)
+	if world.governor != null and c == world.player:
+		balance = (world.governor.revenue(world) - world.governor.spending(world)) / maxf(world.governor.gdp(world), 0.001)
 	t.budget.text = "%s%.1f%%" % ["+" if balance > 0.0 else "", balance * 100.0]
 	t.budget.add_theme_color_override("font_color", UiKit.RED if balance < -0.05 else (UiKit.GREEN if balance >= -0.01 else UiKit.TEXT))
 
@@ -760,7 +784,7 @@ func _set_chart(key: String, c: Country) -> void:
 	ch.set_data(c.hist.get(ch.series_key, PackedFloat32Array()))
 
 
-## Atualiza todas as janelas abertas; fechadas não custam nada.
+## Updates all open windows; closed ones cost nothing.
 func _refresh_tab(c: Country) -> void:
 	for i in _desk.open_windows():
 		_refresh_window(i, c)
@@ -777,7 +801,15 @@ func _refresh_window(i: int, c: Country) -> void:
 		7: _politics.refresh()
 		8: _cabinet.refresh()
 		9: economy.refresh()
-		11: _oposicao.refresh()
+		11: _opposition.refresh()
+		12: _state.refresh()
+		13: _state_budget.refresh()
+		14: _union.refresh()
+		15: _directory.refresh()
+		10:
+			var center := legislation_center()
+			if center:
+				center.refresh()
 
 
 func _leader_text(leader: Dictionary) -> String:
@@ -843,6 +875,7 @@ func _refresh_fiscal(c: Country) -> void:
 	_dyn.f_def.add_theme_color_override("font_color", UiKit.RED if dr > 0.05 else (UiKit.GREEN if dr <= 0.01 else UiKit.TEXT))
 	_dyn.f_debt.text = UiKit.pct(c.debt_ratio, 0)
 	_dyn.f_tol.text = UiKit.pct(c.debt_tol, 0)
+	debt_panel.refresh(c)
 
 
 func _can_set_rate(c: Country) -> bool:
@@ -860,13 +893,13 @@ func _refresh_monetary(c: Country) -> void:
 	_dyn.m_status.text = status
 	var rate_slider: HSlider = _sliders.rate_set
 	rate_slider.editable = _can_set_rate(c)
-	# Fora do juro manual, o controle mostra a taxa que quem decide (banco central, BCE ou Fed) está praticando.
+	# Outside the manual rate, the control shows the rate that whoever decides (central bank, ECB or Fed) is applying.
 	if not rate_slider.editable:
 		rate_slider.set_value_no_signal(c.rate * 100.0)
 		_label_slider("rate_set", c.rate)
-	var peg_toggle: Button = %AlternarFlutuanteAncoraNoDolar
+	var peg_toggle: Button = %TogglePeg
 	peg_toggle.disabled = c == world.usa or c.peg == 2 or not world.in_office
-	var toggle: Button = %AlternarRegraDeTaylorJuro
+	var toggle: Button = %ToggleTaylorRule
 	toggle.disabled = c.cb_independent or c.peg != 0 or not world.in_office
 	toggle.tooltip_text = tr("O banco central é independente: o governo não escolhe o juro. A Constituição pode mudar isso por emenda.") if c.cb_independent else tr("Manual dá controle direto, mas interferência reduz a credibilidade do banco central.")
 	_dyn.m_rate.text = UiKit.pct(c.rate, 2)
@@ -883,7 +916,7 @@ func _refresh_monetary(c: Country) -> void:
 		_set_chart(key, c)
 
 
-## Reservas, intervenção, controle de capitais, fuga, dolarização e paridade descoberta.
+## Reserves, intervention, capital controls, flight, dollarization and uncovered parity.
 func _refresh_fx_reserves(c: Country) -> void:
 	var cover := c.reserves / maxf(c.imports / 12.0, 0.001)
 	_dyn.m_res.text = tr("%s  (%s meses)") % [UiKit.money(c.reserves), UiKit.num(cover, 1)]
@@ -901,7 +934,7 @@ func _refresh_fx_reserves(c: Country) -> void:
 	_dyn.m_uip.text = UiKit.pct(c.uip_dep, 1) if c.peg == 0 and c != world.usa else tr("não se aplica")
 
 
-## Fundo soberano: saldo, fluxos do ano, regra de saque e retorno.
+## Sovereign fund: balance, flows of the year, withdrawal rule and return.
 func _refresh_fund(c: Country) -> void:
 	var share := c.swf / maxf(c.y_usd(), 0.001)
 	if c.swf_active:

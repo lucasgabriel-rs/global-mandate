@@ -1,7 +1,7 @@
 extends Node
-## Registra a geometria e o estilo de cada controle visível em todas as telas, mais uma captura de
-## cada uma. Rodar antes e depois de mexer nas cenas e comparar mostra se algo mudou de lugar.
-## Uso: godot --path . -- --ui-layout --shots=DIR
+## Records the geometry and style of each visible control on every screen, plus a capture of
+## each one. Running before and after touching the scenes and comparing shows whether something moved.
+## Usage: godot --path . -- --ui-layout --shots=DIR
 
 const CONTAINERS := ["VBoxContainer", "HBoxContainer", "GridContainer", "CenterContainer", "MarginContainer", "ScrollContainer", "CanvasLayer"]
 
@@ -20,7 +20,7 @@ func _ready() -> void:
 	var f := FileAccess.open(out_dir.path_join("layout.txt"), FileAccess.WRITE)
 	f.store_string("\n".join(lines))
 	f.close()
-	print("RESULTADO: 0 falhas")
+	print("RESULT: 0 failures")
 	get_tree().quit()
 
 
@@ -89,9 +89,9 @@ func _close() -> void:
 
 
 func _run() -> void:
-	DirAccess.remove_absolute(ProjectSettings.globalize_path(main.SAVE_PATH))
+	SaveService.delete_files()
 	await _snap("inicio")
-	var world: GameWorld = main.world
+	var world: GameWorld = Game.world
 	var brazil: Country = world.by_iso["BRA"]
 	var usa: Country = world.by_iso["USA"]
 	main._pick_start(brazil)

@@ -1,18 +1,16 @@
 extends Node
-## Ponto de entrada: tela inicial, relógio em tempo real, decisões, menu e fim de jogo.
+## Entry point: start screen, real-time clock, decisions, menu and game over.
 
-const SAVE_PATH := "user://mandato.save"
-const BACKUP_PATH := "user://mandato.bak"
-## Na velocidade normal passa 1 dia de jogo por segundo real. Os valores multiplicam isso.
+## At normal speed 1 game day passes per real second. The values multiply that.
 const DAYS_PER_SECOND := 1.0
 const SPEEDS := [0.0, 1.0, 2.0, 4.0]
-## Atraso máximo guardado quando a simulação demora: além disso, o tempo perdido não é recuperado.
+## Maximum lag kept when the simulation is slow: beyond that, the lost time is not recovered.
 const MAX_DAYS_BEHIND := 2.0
 const MAIN_MENU := preload("res://scenes/ui/main_menu.tscn")
 const SETTINGS := preload("res://scenes/ui/modals/settings.tscn")
 const START_SCREEN := preload("res://scenes/ui/start_screen.tscn")
 const LOADING_SCREEN := preload("res://scenes/ui/loading_screen.tscn")
-## Tempo por quadro para criar nós do mapa na thread principal, para a animação de carga não engasgar.
+## Time per frame to create map nodes on the main thread, so the loading animation does not stutter.
 const BOOT_SLICE_USEC := 6000
 const PAUSE_MENU := preload("res://scenes/ui/modals/pause_menu.tscn")
 const HELP := preload("res://scenes/ui/modals/help.tscn")
@@ -36,13 +34,18 @@ const AMENDMENT_EDITOR := preload("res://scenes/ui/legislation/amendment_editor.
 const NEGOTIATION := preload("res://scenes/ui/legislation/negotiation.tscn")
 const TREATY := preload("res://scenes/ui/modals/treaty.tscn")
 const ELECTION_REPORT := preload("res://scenes/ui/modals/election_report.tscn")
-## Menor janela que ainda deixa a interface legível.
+## Smallest window that still keeps the interface legible.
 const MIN_WINDOW := Vector2i(1024, 576)
 
-var world: GameWorld
+## The match in progress lives in the Game autoload; this is a shortcut to it.
+var world: GameWorld:
+	get:
+		return Game.world
+	set(value):
+		Game.world = value
 var start_screen: Control
 var main_menu: Control
-## Abrindo, carregando ou recomeçando: não há mundo pronto para a interface usar.
+## Opening, loading or restarting: there is no world ready for the interface to use.
 var loading := false
 var _loading_screen: Control
 var _sim_task := -1
@@ -65,8 +68,11 @@ var playing := false
 var _start_pick: Country
 var _start_info: Label
 var _start_button: Button
+var _start_unit: OptionButton
 var _start_title: Label
 var _difficulty := "normal"
+## Random event frequency chosen on the start screen (see WorldEvents.EVENT_RATE).
+var _events := "normal"
 var _autotest := ""
 var _rate_clock := 0.0
 var _rate_usec := 0
@@ -74,14 +80,12 @@ var _skip_left := 0
 var _skip_total := 0
 var _skip_before := {}
 var _skip_news: Array = []
-## A troca de idioma só refaz a tela depois que o mundo existe; antes disso não há o que refazer.
+## A language change only redoes the screen after the world exists; before that there is nothing to redo.
 var _lang_ready := false
 var _lang_pending := false
 
 
 func _ready() -> void:
-	Lang.startup()
-	GameSettings.startup()
 	map.country_clicked.connect(_on_country_clicked)
 	map.country_hovered.connect(_on_country_hovered)
 	hud.debug.main = self
@@ -116,65 +120,36 @@ func _ready() -> void:
 	get_window().unresizable = false
 	get_window().min_size = MIN_WINDOW
 	await _boot()
-	# Os testes de interface começam direto na escolha do país.
+	# Interface tests start straight at the country choice.
 	var args := Array(OS.get_cmdline_user_args())
 	if args.any(func(a: String): return a.begins_with("--ui-")) and not args.has("--ui-menu"):
 		_build_start_screen()
+		# Tests must not depend on random events (a dilemma window would interrupt them).
+		start_screen.get_node("%events_off").pressed.emit()
 	else:
 		_build_main_menu()
 	_hide_loading()
 	_lang_ready = true
-	var autotest := load("res://tests/ui_drive.gd") if OS.get_cmdline_user_args().has("--ui-test") else null
-	if OS.get_cmdline_user_args().has("--ui-divisions"):
-		autotest = load("res://tests/ui_divisions.gd")
-	if OS.get_cmdline_user_args().has("--ui-statecraft"):
-		autotest = load("res://tests/ui_statecraft.gd")
-	if OS.get_cmdline_user_args().has("--ui-politics"):
-		autotest = load("res://tests/ui_politics.gd")
-	if OS.get_cmdline_user_args().has("--ui-clock"):
-		autotest = load("res://tests/ui_clock.gd")
-	if OS.get_cmdline_user_args().has("--ui-capitals"):
-		autotest = load("res://tests/ui_capitals.gd")
-	if OS.get_cmdline_user_args().has("--ui-debug"):
-		autotest = load("res://tests/ui_debug.gd")
-	if OS.get_cmdline_user_args().has("--ui-borders"):
-		autotest = load("res://tests/ui_borders.gd")
-	if OS.get_cmdline_user_args().has("--ui-legislation"):
-		autotest = load("res://tests/ui_legislation.gd")
-	if OS.get_cmdline_user_args().has("--ui-society"):
-		autotest = load("res://tests/ui_society.gd")
-	if OS.get_cmdline_user_args().has("--ui-infra"):
-		autotest = load("res://tests/ui_infra.gd")
-	if OS.get_cmdline_user_args().has("--ui-corporate"):
-		autotest = load("res://tests/ui_corporate.gd")
-	if OS.get_cmdline_user_args().has("--ui-boot"):
-		print("abertura ok: %d países, %d no mapa, %d ms" % [world.countries.size(), map.features.size(), Time.get_ticks_msec()])
+	var autotest := _interface_test(args)
+	if "--ui-boot" in args:
+		print("startup ok: %d countries, %d on the map, %d ms" % [world.countries.size(), map.features.size(), Time.get_ticks_msec()])
 		get_tree().quit()
 		return
-	if OS.get_cmdline_user_args().has("--ui-threads"):
-		autotest = load("res://tests/ui_threads.gd")
-	if OS.get_cmdline_user_args().has("--ui-profile"):
-		autotest = load("res://tests/ui_profile.gd")
-	if OS.get_cmdline_user_args().has("--ui-desk"):
-		autotest = load("res://tests/ui_desk.gd")
-	if OS.get_cmdline_user_args().has("--ui-economy"):
-		autotest = load("res://tests/ui_economy.gd")
-	if OS.get_cmdline_user_args().has("--ui-econ-audit"):
-		autotest = load("res://tests/ui_econ_audit.gd")
-	if OS.get_cmdline_user_args().has("--ui-layout"):
-		autotest = load("res://tests/ui_layout.gd")
-	if OS.get_cmdline_user_args().has("--ui-creator"):
-		autotest = load("res://tests/ui_creator.gd")
-	if OS.get_cmdline_user_args().has("--ui-diplomacy"):
-		autotest = load("res://tests/ui_diplomacy.gd")
-	if OS.get_cmdline_user_args().has("--ui-locale"):
-		autotest = load("res://tests/ui_locale.gd")
-	if OS.get_cmdline_user_args().has("--ui-menu"):
-		autotest = load("res://tests/ui_menu.gd")
-	if OS.get_cmdline_user_args().has("--ui-opposition"):
-		autotest = load("res://tests/ui_opposition.gd")
 	if autotest:
 		add_child(autotest.new())
+
+
+## The interface test chosen on the command line: `--ui-NAME` runs res://tests/ui_NAME.gd (dashes become underscores),
+## and `--ui-test` runs ui_drive.gd. Null in normal play.
+func _interface_test(args: Array) -> GDScript:
+	for arg: String in args:
+		if not arg.begins_with("--ui-"):
+			continue
+		var name := arg.trim_prefix("--ui-").replace("-", "_")
+		var path := "res://tests/ui_%s.gd" % ("drive" if name == "test" else name)
+		if ResourceLoader.exists(path):
+			return load(path)
+	return null
 
 
 func _adopt_world(fresh: GameWorld) -> void:
@@ -194,12 +169,12 @@ func _adopt_world(fresh: GameWorld) -> void:
 
 # --- Threads --------------------------------------------------------------------------
 #
-# O mundo só tem um dono de cada vez. A interface o usa livremente na thread principal, até _launch_sim
-# entregá-lo a uma thread de trabalho e marcar world.busy. Enquanto isso, os quadros seguem desenhando, mas
-# ninguém lê nem muda o mundo: _process retorna antes, e qualquer clique ou tecla chama join_sim, que espera a
-# thread acabar. Os sinais da simulação ficam na fila e são entregues em join_sim, já de volta à thread principal.
+# The world has only one owner at a time. The interface uses it freely on the main thread, until _launch_sim
+# hands it to a worker thread and marks world.busy. Meanwhile, frames keep drawing, but
+# nobody reads or changes the world: _process returns early, and any click or key calls join_sim, which waits for the
+# thread to finish. The simulation's signals stay queued and are delivered in join_sim, back on the main thread.
 
-## Agenda um trabalho sobre o mundo. Só começa depois que os nós terminam de se desenhar neste quadro.
+## Schedules a job on the world. It only starts after the nodes finish drawing in this frame.
 func _run_on_worker(work: Callable, after := Callable()) -> void:
 	_sim_pending = work
 	_sim_after = after
@@ -214,7 +189,7 @@ func _launch_sim() -> void:
 	_sim_pending = Callable()
 
 
-## Devolve o mundo à thread principal, esperando o que ainda estiver rodando.
+## Returns the world to the main thread, waiting for whatever is still running.
 func join_sim() -> void:
 	if _sim_pending.is_valid():
 		var work := _sim_pending
@@ -236,7 +211,7 @@ func join_sim() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	# Passar o mouse não muda nada no mundo. Clique, arraste e tecla precisam dele de volta primeiro.
+	# Hovering changes nothing in the world. Click, drag and key need it back first.
 	if event is InputEventMouseMotion and event.button_mask == 0:
 		return
 	if _sim_task >= 0:
@@ -264,14 +239,14 @@ func _hide_loading() -> void:
 	loading = false
 
 
-## Espera um trabalho em segundo plano sem parar a tela.
+## Waits for a background job without stopping the screen.
 func _wait_task(id: int) -> void:
 	while not WorkerThreadPool.is_task_completed(id):
 		await get_tree().process_frame
 	WorkerThreadPool.wait_for_task_completion(id)
 
 
-## Abertura do jogo: o mapa e o mundo se montam ao mesmo tempo, em outras threads.
+## Game opening: the map and the world are built at the same time, on other threads.
 func _boot() -> void:
 	_show_loading(tr("Preparando o mundo..."))
 	await get_tree().process_frame
@@ -290,7 +265,7 @@ func _boot() -> void:
 	_adopt_world(fresh)
 
 
-## Espera tudo o que está em segundo plano acabar. Para os testes e para quem precisa do resultado.
+## Waits for everything in the background to finish. For the tests and for whoever needs the result.
 func idle() -> void:
 	join_sim()
 	while loading:
@@ -301,12 +276,12 @@ func idle() -> void:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_TRANSLATION_CHANGED and _lang_ready and not _lang_pending:
-		# Todos os nós recebem o aviso de uma vez; refaz a tela uma vez só, no fim do quadro.
+		# All nodes receive the notice at once; redoes the screen only once, at the end of the frame.
 		_lang_pending = true
 		_on_language_changed.call_deferred()
 
 
-## Cenas se traduzem sozinhas; aqui se refaz o que é montado em código com textos já traduzidos.
+## Scenes translate themselves; here is redone what is built in code with already translated texts.
 func _on_language_changed() -> void:
 	_lang_pending = false
 	join_sim()
@@ -330,16 +305,16 @@ func _build_main_menu() -> void:
 	modal_root.add_child(main_menu)
 	_sync_modal_state()
 	map.frame_region(10.0, get_viewport().get_visible_rect().size.x)
-	(main_menu.get_node("%versao") as Label).text = String(ProjectSettings.get_setting("application/config/version", ""))
-	main_menu.get_node("%novo_jogo").pressed.connect(func():
+	(main_menu.get_node("%version") as Label).text = String(ProjectSettings.get_setting("application/config/version", ""))
+	main_menu.get_node("%new_game").pressed.connect(func():
 		_close_main_menu()
 		_build_start_screen())
-	var load_button: Button = main_menu.get_node("%carregar_jogo")
-	load_button.disabled = not (FileAccess.file_exists(SAVE_PATH) or FileAccess.file_exists(BACKUP_PATH))
-	# O menu só some quando a partida carrega (_enter_game): se o arquivo estiver ruim, ele continua ali.
+	var load_button: Button = main_menu.get_node("%load_game")
+	load_button.disabled = not SaveService.has_save()
+	# The menu only goes away when the match loads (_enter_game): if the file is bad, it stays there.
 	load_button.pressed.connect(_load_game)
-	main_menu.get_node("%configuracoes").pressed.connect(_open_settings)
-	main_menu.get_node("%sair_do_jogo").pressed.connect(func(): get_tree().quit())
+	main_menu.get_node("%settings").pressed.connect(_open_settings)
+	main_menu.get_node("%quit_game").pressed.connect(func(): get_tree().quit())
 
 
 func _close_main_menu() -> void:
@@ -355,7 +330,7 @@ func _open_settings() -> void:
 	dim.closed.connect(func(): _close_modal(dim))
 
 
-# --- Tela inicial --------------------------------------------------------------
+# --- Start screen --------------------------------------------------------------
 
 func _build_start_screen() -> void:
 	start_screen = START_SCREEN.instantiate()
@@ -364,7 +339,9 @@ func _build_start_screen() -> void:
 	_start_title = start_screen.get_node("%start_title")
 	_start_info = start_screen.get_node("%start_info")
 	_start_button = start_screen.get_node("%start_button")
-	var diff_buttons := {"facil": start_screen.get_node("%diff_facil"), "normal": start_screen.get_node("%diff_normal"), "dificil": start_screen.get_node("%diff_dificil")}
+	_start_unit = start_screen.get_node("%start_unit")
+	_start_unit.item_selected.connect(func(_i: int): _sync_start_button())
+	var diff_buttons := {"facil": start_screen.get_node("%diff_easy"), "normal": start_screen.get_node("%diff_normal"), "dificil": start_screen.get_node("%diff_hard")}
 	var style_diff := func(sel: String):
 		_difficulty = sel
 		for k: String in diff_buttons:
@@ -372,10 +349,21 @@ func _build_start_screen() -> void:
 	for k: String in diff_buttons:
 		diff_buttons[k].pressed.connect(style_diff.bind(k))
 	style_diff.call("normal")
+	var event_buttons := {"off": start_screen.get_node("%events_off"), "rare": start_screen.get_node("%events_rare"), "normal": start_screen.get_node("%events_normal")}
+	var style_events := func(sel: String):
+		_events = sel
+		for k: String in event_buttons:
+			(event_buttons[k] as Button).add_theme_color_override("font_color", UiKit.ACCENT if k == sel else UiKit.TEXT)
+	for k: String in event_buttons:
+		event_buttons[k].pressed.connect(style_events.bind(k))
+	style_events.call("normal")
 	_start_button.pressed.connect(func(): _open_creator(Character.random(world.rng, _start_pick.iso, _start_pick.region), func(ch):
-		_open_party_picker(_start_pick, true, func(choice): _begin(ch, choice))))
+		if _start_unit.selected > 0:
+			_begin_governor(ch, int(_start_unit.get_item_metadata(_start_unit.selected)))
+		else:
+			_open_party_picker(_start_pick, true, func(choice): _begin(ch, choice))))
 	var saved: Button = start_screen.get_node("%continue_game")
-	saved.visible = FileAccess.file_exists(SAVE_PATH)
+	saved.visible = SaveService.has_save()
 	saved.pressed.connect(_load_game)
 
 
@@ -386,11 +374,12 @@ func _pick_start(c: Country) -> void:
 	map.select(c)
 	_start_title.text = c.name
 	_start_button.disabled = false
+	_fill_start_units(c)
 	var stat := func(key: String, value: String, color := UiKit.TEXT) -> void:
 		var l: Label = start_screen.get_node("%stat_" + key)
 		l.text = value
 		l.add_theme_color_override("font_color", color)
-	# Verde ou vermelho só quando o número foge do comum; no resto, a cor normal do texto.
+	# Green or red only when the number departs from the usual; otherwise, the normal text color.
 	var tone := func(good: bool, bad: bool) -> Color:
 		return UiKit.RED if bad else (UiKit.GREEN if good else UiKit.TEXT)
 	var regions := {"AFR": tr("África"), "ASI": tr("Ásia"), "EUR": tr("Europa"), "LAM": tr("América Latina"),
@@ -440,10 +429,49 @@ func _pick_start(c: Country) -> void:
 	_start_info.visible = not notes.is_empty()
 
 
+## The units the player may govern instead of the country: first-level ones, in a country that has at least two.
+func _fill_start_units(c: Country) -> void:
+	_start_unit.clear()
+	var roots: Array = world.subdivisions.roots_of(c.iso).duplicate()
+	_start_unit.visible = roots.size() >= StateGov.MIN_ROOT_UNITS
+	if not _start_unit.visible:
+		_sync_start_button()
+		return
+	roots.sort_custom(func(a: int, b: int): return String(world.subdivisions.units[a].name) < String(world.subdivisions.units[b].name))
+	_start_unit.add_item(tr("Governar o país inteiro"))
+	for id: int in roots:
+		var office: String = world.subdivisions.office_of(int(world.subdivisions.units[id].type)).name
+		_start_unit.add_item("%s (%s)" % [world.subdivisions.units[id].name, office])
+		_start_unit.set_item_metadata(_start_unit.item_count - 1, id)
+	_start_unit.select(0)
+	_sync_start_button()
+
+
+func _sync_start_button() -> void:
+	_start_button.text = tr("Assumir o governo") if _start_unit.selected <= 0 or not _start_unit.visible else tr("Assumir o cargo")
+
+
+## Starts the match as the head of a unit of the chosen country.
+func _begin_governor(character: Dictionary, unit_id: int) -> void:
+	if _start_pick == null:
+		return
+	world.leader = character if not character.is_empty() else Character.random(world.rng, _start_pick.iso, _start_pick.region)
+	world.event_freq = _events
+	if not world.set_governor(unit_id, _difficulty).ok:
+		return
+	world.diplomacy.update_prod_factors(world)
+	_enter_game()
+	map.select(null)
+	map.reset_view()
+	map.focus_on(_start_pick)
+	world.emit_news(tr("%s toma posse em %s como %s.") % [world.leader.name, world.governor.unit(world).get("name", "?"), world.office_title()], "politica", _start_pick)
+
+
 func _begin(character := {}, choice := {}) -> void:
 	if _start_pick == null:
 		return
 	world.leader = character if not character.is_empty() else Character.random(world.rng, _start_pick.iso, _start_pick.region)
+	world.event_freq = _events
 	world.set_player(_start_pick, _difficulty)
 	_apply_party_choice(choice, true)
 	world.diplomacy.update_prod_factors(world)
@@ -460,7 +488,7 @@ func _begin(character := {}, choice := {}) -> void:
 func _enter_game() -> void:
 	playing = true
 	if world.leader.is_empty():
-		# Save de antes do criador de personagem: gera um líder fixo para aquele país.
+		# Save from before the character creator: generates a fixed leader for that country.
 		var rng := RandomNumberGenerator.new()
 		rng.seed = hash(world.player.iso)
 		world.leader = Character.random(rng, world.player.iso, world.player.region)
@@ -474,14 +502,14 @@ func _enter_game() -> void:
 	_set_speed(1)
 
 
-# --- Relógio -------------------------------------------------------------------
+# --- Clock -------------------------------------------------------------------
 
 func _process(delta: float) -> void:
 	if loading:
 		return
 	if _sim_task >= 0:
 		if not WorkerThreadPool.is_task_completed(_sim_task):
-			# O relógio espera a thread: o tempo não se perde, e a tela continua desenhando.
+			# The clock waits for the thread: time is not lost, and the screen keeps drawing.
 			if speed > 0:
 				accumulator = minf(accumulator + delta * DAYS_PER_SECOND * SPEEDS[speed], MAX_DAYS_BEHIND)
 			return
@@ -494,7 +522,7 @@ func _process(delta: float) -> void:
 		_run_skip()
 	elif speed > 0 and not modal_open and not world.over and not hud.border.active:
 		accumulator = minf(accumulator + delta * DAYS_PER_SECOND * SPEEDS[speed], MAX_DAYS_BEHIND)
-		# Cada dia roda em outra thread; o relógio espera ele terminar antes do próximo.
+		# Each day runs on another thread; the clock waits for it to finish before the next one.
 		if accumulator >= 1.0:
 			accumulator -= 1.0
 			_run_on_worker(world.tick_day)
@@ -507,12 +535,12 @@ func _process(delta: float) -> void:
 		hud.refresh()
 	if map_timer > 1.0:
 		map_timer = 0.0
-		if map.mode != "politico":
+		if map.mode != "political":
 			map.refresh_colors()
 
 
-## Avança dias de uma vez: a simulação roda cada dia normalmente, sem esperar o relógio. O horário
-## não muda. Uma decisão no meio do caminho interrompe o avanço, que continua depois da resposta.
+## Advances days at once: the simulation runs each day normally, without waiting for the clock. The time
+## does not change. A decision along the way interrupts the advance, which continues after the answer.
 func start_skip(days: int) -> void:
 	join_sim()
 	if not playing or world.over or modal_open or hud.border.active or _skip_left > 0:
@@ -534,7 +562,7 @@ func _run_skip() -> void:
 	_run_on_worker(_skip_days, _after_skip)
 
 
-## Na thread de trabalho: avança até acabar ou até surgir algo que precise do jogador.
+## On the worker thread: advances until it ends or until something needing the player comes up.
 func _skip_days() -> void:
 	while _skip_left > 0 and not world.over and not world.has_urgent_event():
 		world.tick_day()
@@ -551,7 +579,7 @@ func _after_skip() -> void:
 	map.refresh_colors()
 
 
-## Ritmo real do relógio na tela, medido a cada segundo: mostra se a velocidade escolhida está valendo.
+## Real rate of the clock on screen, measured every second: shows whether the chosen speed is in effect.
 func _measure_rate() -> void:
 	var now := Time.get_ticks_usec()
 	if now - _rate_usec < 1000000:
@@ -564,7 +592,7 @@ func _measure_rate() -> void:
 	hud.set_rate_display(rate if running else 0.0, SPEEDS[speed] * DAYS_PER_SECOND if running else 0.0)
 
 
-## Dias de jogo contados com a fração do dia em curso, para o ritmo medido não oscilar.
+## Game days counted with the fraction of the current day, so the measured rate does not oscillate.
 func _clock_days() -> float:
 	return world.day_index + accumulator
 
@@ -573,9 +601,9 @@ func _set_speed(s: int) -> void:
 	if s > 0:
 		last_speed = s
 	if s != speed and world:
-		print("velocidade: %s, relógio em %s" % ["pausa" if s == 0 else "%dx" % int(SPEEDS[s]), world.date_string()])
-		# O atraso acumulado na velocidade anterior não é cobrado na nova, e a próxima medida do ritmo
-		# não mistura as duas.
+		print("speed: %s, clock at %s" % ["paused" if s == 0 else "%dx" % int(SPEEDS[s]), world.date_string()])
+		# The lag accumulated at the previous speed is not charged at the new one, and the next rate measurement
+		# does not mix the two.
 		accumulator = fmod(accumulator, 1.0)
 		_rate_clock = _clock_days()
 		_rate_usec = Time.get_ticks_usec()
@@ -617,7 +645,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_open_menu()
 
 
-# --- Mapa ----------------------------------------------------------------------
+# --- Map ----------------------------------------------------------------------
 
 func _on_country_clicked(c: Country) -> void:
 	if loading:
@@ -636,7 +664,7 @@ func _on_country_hovered(c: Country) -> void:
 
 # --- Janelas -------------------------------------------------------------------
 
-## Abre uma janela da pasta scenes/ui/modals. Título e texto vazios mantêm o que está na cena.
+## Opens a window from the scenes/ui/modals folder. Empty title and text keep what is in the scene.
 func _modal(scene: PackedScene, title := "", body := "") -> Control:
 	modal_open = true
 	map.interactive = false
@@ -653,29 +681,29 @@ func _modal(scene: PackedScene, title := "", body := "") -> Control:
 
 func _close_modal(dim: Control) -> void:
 	dim.queue_free()
-	# A resposta de uma janela pode ter aberto outra: fim de jogo, conversa, novo personagem.
+	# A window's answer may have opened another: game over, conversation, new character.
 	var another := false
 	for child: Node in modal_root.get_children():
 		if child != dim and child != start_screen and child != _loading_screen and not child.is_queued_for_deletion():
 			another = true
 	modal_open = another
 	map.interactive = not another
-	# Salvar deixa o mundo com outra thread: a tela se atualiza quando ele voltar.
+	# Saving leaves the world with another thread: the screen updates when it comes back.
 	if world.busy or _sim_pending.is_valid():
 		return
 	hud.refresh(true)
 	map.refresh_colors()
 
 
-# --- Escolha de partido -------------------------------------------------------------
+# --- Party choice -------------------------------------------------------------
 
-## choice: {"id": partido existente} ou {"found": nome, "family": família, "color": cor}.
+## choice: {"id": existing party} or {"found": name, "family": family, "color": color}.
 func _apply_party_choice(choice: Dictionary, at_start: bool) -> Dictionary:
-	# Só quem funda um partido escolhe as ideias; quem entra em outro adota as dele.
+	# Only whoever founds a party chooses the ideas; whoever joins another adopts its own.
 	if choice.has("found"):
 		world.leader["econ"] = choice.econ
 		world.leader["social"] = choice.social
-	# O papel vem antes do partido: na oposição, entrar em um partido não o faz governar.
+	# The role comes before the party: in opposition, joining a party does not make it govern.
 	if at_start and choice.get("role", "") == "opposition" and choice.get("id", -1) != int(world.politics.data_of(world.player.iso).ruling):
 		world.start_in_opposition()
 	var result := {"ok": true, "msg": ""}
@@ -724,7 +752,7 @@ func _open_party_detail(id: int) -> void:
 	var rows: Control = dim.get_node("%rows")
 	for m: Dictionary in party.members:
 		rows.add_child(_member_row(m, party))
-	dim.get_node("%Fechar").pressed.connect(func(): _close_modal(dim))
+	dim.get_node("%Close").pressed.connect(func(): _close_modal(dim))
 
 
 func _open_corruption() -> void:
@@ -748,10 +776,10 @@ func _open_minister_picker(post: String) -> void:
 			var r: Dictionary = world.politics.appoint(world, post, e.party.id, e.member.id)
 			hud._cabinet.say((tr("%s assume a pasta.") % e.member.name) if r.ok else r.msg, not r.ok)
 			_close_modal(dim)))
-	dim.get_node("%Cancelar").pressed.connect(func(): _close_modal(dim))
+	dim.get_node("%Cancel").pressed.connect(func(): _close_modal(dim))
 
 
-# --- Conversa com líderes -----------------------------------------------------------
+# --- Conversation with leaders -----------------------------------------------------------
 
 func _open_talk(target: Country, invited := false) -> void:
 	var opened := Dialogue.start(world, target, invited)
@@ -761,19 +789,19 @@ func _open_talk(target: Country, invited := false) -> void:
 	open_chat(ChatLog.country_key(target.iso))
 
 
-## Abre a janela de conversas já no contato indicado: "pais:ISO" ou "partido:ID".
+## Opens the conversation window already at the indicated contact: "pais:ISO" or "partido:ID".
 func open_chat(key: String) -> void:
 	var dim: ChatWindow = _modal(CHAT, tr("Conversas"))
 	dim.setup(self, key)
 
 
-## Agenda de contatos: todos os líderes partidários e de países. Dentro da janela de conversas, escolhe o contato nela mesma.
+## Contact book: all party and country leaders. Inside the conversation window, chooses the contact in the window itself.
 func open_agenda(chat: ChatWindow = null) -> void:
 	var dim: AgendaWindow = _modal(AGENDA, tr("Agenda"))
 	dim.setup(self, chat)
 
 
-## Chama o contato da agenda ("pais:ISO" ou "partido:ID"): abre uma conversa nova com o líder, se der, e mostra o histórico.
+## Calls the contact from the book ("pais:ISO" or "partido:ID"): opens a new conversation with the leader, if possible, and shows the history.
 func call_contact(key: String, chat: ChatWindow = null) -> void:
 	if key.begins_with("pais:"):
 		var c: Country = world.by_iso.get(key.trim_prefix("pais:"))
@@ -864,7 +892,7 @@ func _open_party_picker(country: Country, at_start: bool, on_done: Callable) -> 
 				(n as Control).visible = true
 		name_edit.grab_focus())
 	var warn: Label = dim.get_node("%warn")
-	dim.get_node("%FundarPartido").pressed.connect(func():
+	dim.get_node("%FoundParty").pressed.connect(func():
 		var clean := name_edit.text.strip_edges()
 		if clean == "":
 			warn.text = tr("Dê um nome ao partido.")
@@ -882,9 +910,9 @@ func _open_party_picker(country: Country, at_start: bool, on_done: Callable) -> 
 		apply_role.call()
 
 
-# --- Legislação ---------------------------------------------------------------------------
+# --- Legislation ---------------------------------------------------------------------------
 
-## Uma janela de cada vez: abrir outra troca a que está na frente.
+## One window at a time: opening another swaps the one in front.
 func _swap_law_screen(scene: PackedScene) -> Control:
 	_drop_law_screens()
 	return _modal(scene)
@@ -897,7 +925,7 @@ func _drop_law_screens() -> void:
 			child.queue_free()
 
 
-## O centro legislativo é uma janela flutuante como as outras; editor, norma e emenda continuam por cima, em tela própria.
+## The legislative center is a floating window like the others; editor, norm and amendment stay on top, on their own screen.
 func open_legislation(tab := 0, message := "") -> void:
 	if not playing or (modal_open and not _law_screen_open()):
 		return
@@ -912,7 +940,7 @@ func close_legislation() -> void:
 	hud.close_legislation()
 
 
-## A janela do centro legislativo, se estiver aberta.
+## The legislative center window, if it is open.
 func legislation_center() -> LegislationCenter:
 	return hud.legislation_center()
 
@@ -962,7 +990,7 @@ func open_amendment_editor(norm: Dictionary) -> void:
 	dim.setup(self, norm)
 
 
-# --- Criador de personagem ---------------------------------------------------------
+# --- Character creator ---------------------------------------------------------
 
 func _open_creator(character: Dictionary, on_done: Callable) -> void:
 	var dim := _modal(CREATOR)
@@ -1006,13 +1034,13 @@ func _open_creator(character: Dictionary, on_done: Callable) -> void:
 	age_slider.value_changed.connect(func(v: float):
 		character["birth_year"] = year_now - int(v)
 		age_label.text = tr("%d anos") % int(v))
-	dim.get_node("%Aleatorio").pressed.connect(func():
+	dim.get_node("%Random").pressed.connect(func():
 		var fresh := Character.random(world.rng, country.iso, country.region)
 		for key: String in fresh:
 			character[key] = fresh[key]
 		_close_modal(dim)
 		_open_creator(character, on_done))
-	dim.get_node("%Confirmar").pressed.connect(func():
+	dim.get_node("%Confirm").pressed.connect(func():
 		if Character.full_name(character) == "":
 			Character.reroll_name(character, group, world.rng)
 		elif String(character.first_name) == "":
@@ -1021,8 +1049,8 @@ func _open_creator(character: Dictionary, on_done: Callable) -> void:
 		on_done.call(character))
 
 
-## País do personagem no criador: o escolhido na tela inicial ou o da partida; se ele deixou de existir,
-## quem o tomou, que é onde o novo personagem vai governar.
+## The character's country in the creator: the one chosen on the start screen or the match's; if it ceased to exist,
+## whoever took it, which is where the new character will govern.
 func _creator_country() -> Country:
 	var c: Country = world.player if playing or _start_pick == null else _start_pick
 	if c != null and not c.alive:
@@ -1049,40 +1077,40 @@ func _show_prompt(p: Dictionary) -> void:
 
 func _confirm(text: String, fn: Callable) -> void:
 	var dim := _modal(CONFIRM, "", text)
-	dim.get_node("%Confirmar").pressed.connect(func():
+	dim.get_node("%Confirm").pressed.connect(func():
 		fn.call()
 		_close_modal(dim))
-	dim.get_node("%Cancelar").pressed.connect(func(): _close_modal(dim))
+	dim.get_node("%Cancel").pressed.connect(func(): _close_modal(dim))
 
 
 func _open_menu() -> void:
 	if modal_open:
 		return
 	var dim := _modal(PAUSE_MENU)
-	dim.get_node("%VoltarAoJogo").pressed.connect(func(): _close_modal(dim))
-	dim.get_node("%SalvarPartida").pressed.connect(func():
+	dim.get_node("%BackToGame").pressed.connect(func(): _close_modal(dim))
+	dim.get_node("%SaveGame").pressed.connect(func():
 		_save_game()
 		_close_modal(dim))
-	var load_button: Button = dim.get_node("%CarregarPartida")
-	load_button.visible = FileAccess.file_exists(SAVE_PATH)
+	var load_button: Button = dim.get_node("%LoadGame")
+	load_button.visible = SaveService.has_save()
 	load_button.pressed.connect(func():
 		_close_modal(dim)
 		_load_game())
-	dim.get_node("%NovaPartida").pressed.connect(func():
+	dim.get_node("%NewGame").pressed.connect(func():
 		_close_modal(dim)
 		_restart())
 	dim.get_node("%MenuDebugF12").pressed.connect(func():
 		_close_modal(dim)
 		if not hud.debug.visible:
 			hud.debug.toggle())
-	dim.get_node("%ComoJogar").pressed.connect(func():
+	dim.get_node("%HowToPlay").pressed.connect(func():
 		_close_modal(dim)
 		_show_help())
-	dim.get_node("%Configuracoes").pressed.connect(func():
+	dim.get_node("%Settings").pressed.connect(func():
 		_close_modal(dim)
 		_open_settings())
-	dim.get_node("%Sair").pressed.connect(func(): get_tree().quit())
-	var quit_office: Button = dim.get_node("%Renunciar")
+	dim.get_node("%Quit").pressed.connect(func(): get_tree().quit())
+	var quit_office: Button = dim.get_node("%Resign")
 	quit_office.visible = world.in_office
 	quit_office.pressed.connect(func():
 		_close_modal(dim)
@@ -1091,12 +1119,12 @@ func _open_menu() -> void:
 
 func _show_help() -> void:
 	var dim := _modal(HELP)
-	dim.get_node("%Entendi").pressed.connect(func(): _close_modal(dim))
+	dim.get_node("%GotIt").pressed.connect(func(): _close_modal(dim))
 
 
 func _on_game_ended(result: Dictionary) -> void:
 	var titles := {
-		"impeachment": tr("Impeachment"), "golpe": tr("Deposto"), "renuncia": tr("Renúncia"), "assassinato": tr("Assassinato"), "morte": tr("Fim da vida"),
+		"impeachment": tr("Impeachment"), "golpe": tr("Deposto"), "renuncia": tr("Renúncia"), "assassinato": tr("Assassinato"), "unidade": tr("Fim do mandato"), "morte": tr("Fim da vida"),
 	}
 	var dim := _modal(GAME_OVER, titles.get(result.reason, tr("Fim de jogo")), result.text)
 	var c := world.player
@@ -1105,15 +1133,15 @@ func _on_game_ended(result: Dictionary) -> void:
 	(dim.get_node("%stats") as Label).text = tr("Tempo no poder: %s anos  ·  Reeleições: %d\nPIB per capita real: %s vezes o de 2025\nDívida/PIB: %s  ·  Inflação: %s  ·  Influência: %dº no mundo") % [
 		UiKit.num(result.years, 1), result.mandates, UiKit.num(pc_ratio, 2), UiKit.pct(c.debt_ratio, 0), UiKit.pct(c.pi_yoy),
 		world.rank_of(c, func(x: Country): return x.influence)]
-	dim.get_node("%NovaPartida").pressed.connect(func():
+	dim.get_node("%NewGame").pressed.connect(func():
 		_close_modal(dim)
 		_restart())
-	dim.get_node("%NovoPersonagem").pressed.connect(func():
+	dim.get_node("%NewCharacter").pressed.connect(func():
 		_close_modal(dim)
 		_new_character())
 
 
-## A partida segue com outra pessoa: no mesmo país, ou em quem o tomou se ele deixou de existir.
+## The match continues with another person: in the same country, or in whoever took it if it ceased to exist.
 func _new_character() -> void:
 	var home := _creator_country()
 	_open_creator(Character.random(world.rng, home.iso, home.region), func(ch):
@@ -1191,43 +1219,29 @@ func _restart() -> void:
 
 # --- Salvar / carregar -----------------------------------------------------------
 
-## Escreve em um arquivo temporário, confere a leitura e só então troca: uma falha no meio do caminho
-## não corrompe o save anterior, que ainda fica guardado como cópia de segurança. Roda em outra thread.
+## Writes to a temporary file, checks the reading and only then swaps: a failure midway
+## does not corrupt the previous save, which is still kept as a backup copy. Runs on another thread.
 func _save_game() -> void:
 	join_sim()
 	_run_on_worker(_write_save)
 
 
 func _write_save() -> void:
-	var temp := SAVE_PATH + ".tmp"
-	var f := FileAccess.open(temp, FileAccess.WRITE)
-	if f == null:
-		world.emit_news(tr("Não foi possível salvar: erro %d.") % FileAccess.get_open_error(), "crise", null)
+	var error := SaveService.write(world)
+	if error != "":
+		world.emit_news(error, "crise", null)
 		return
-	f.store_var(world.to_dict())
-	f.close()
-	var check := FileAccess.open(temp, FileAccess.READ)
-	var readable: bool = check != null and check.get_var() is Dictionary
-	if check:
-		check.close()
-	if not readable:
-		world.emit_news(tr("Não foi possível salvar: o arquivo não pôde ser conferido."), "crise", null)
-		return
-	var folder := DirAccess.open("user://")
-	if FileAccess.file_exists(SAVE_PATH):
-		folder.rename(SAVE_PATH.get_file(), BACKUP_PATH.get_file())
-	folder.rename(temp.get_file(), SAVE_PATH.get_file())
-	world.emit_news(tr("Partida salva."), "politica", null)
+	world.emit_news(TranslationServer.translate("Partida salva."), "politica", null)
 
 
-## Lê o arquivo e monta o mundo novo em outra thread. O mundo atual só é trocado se tudo der certo.
+## Reads the file and builds the new world on another thread. The current world is only swapped if everything goes well.
 func _load_game() -> void:
 	join_sim()
 	var was_playing := playing
 	playing = false
 	_show_loading(tr("Carregando a partida..."))
 	var box := {"world": null}
-	await _wait_task(WorkerThreadPool.add_task(_read_save.bind(box), true, "carregar"))
+	await _wait_task(WorkerThreadPool.add_task(func(): box.world = SaveService.read(), true, "carregar"))
 	var fresh: GameWorld = box.world
 	if fresh == null:
 		playing = was_playing
@@ -1238,17 +1252,3 @@ func _load_game() -> void:
 	_enter_game()
 	_set_speed(0)
 	_hide_loading()
-
-
-static func _read_save(box: Dictionary) -> void:
-	var f := FileAccess.open(SAVE_PATH, FileAccess.READ)
-	var raw: Variant = f.get_var() if f else null
-	if not raw is Dictionary:
-		f = FileAccess.open(BACKUP_PATH, FileAccess.READ)
-		raw = f.get_var() if f else null
-	if not raw is Dictionary:
-		return
-	var fresh := GameWorld.new()
-	fresh.setup()
-	fresh.load_dict(raw)
-	box.world = fresh

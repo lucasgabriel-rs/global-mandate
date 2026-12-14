@@ -1,6 +1,6 @@
 extends Node
-## Roteiro da aba Divisões: usa as unidades do cenário e desenha novas com cliques reais no mapa.
-## Uso: godot --path . -- --ui-divisions --shots=/caminho/da/pasta
+## Divisions tab script: uses the scenario's units and draws new ones with real clicks on the map.
+## Usage: godot --path . -- --ui-divisions --shots=/path/to/folder
 
 var main: Node
 var out := "user://shots"
@@ -34,14 +34,24 @@ func _shot(name_: String) -> void:
 func _check(cond: bool, what: String) -> void:
 	if not cond:
 		failures += 1
-	print("ok: " if cond else "FALHA: ", what)
+	print("ok: " if cond else "FAIL: ", what)
 
 
 func _screen(offset: Vector2) -> Vector2:
 	return Vector2(800, 400) + offset
 
 
+## Windows open in the center and may cover the point: moves aside the ones that do, as a player would drag them.
+func _clear_windows(at: Vector2) -> void:
+	var desk: WindowDesk = main.hud._desk
+	for i in desk.open_windows():
+		var win: FloatWindow = desk.window(i)
+		if win.get_global_rect().has_point(at):
+			win.position.x = 0.0 if at.x > desk.size.x * 0.5 else desk.size.x - win.size.x
+
+
 func _click(screen: Vector2, button := MOUSE_BUTTON_LEFT) -> void:
+	_clear_windows(screen)
 	for pressed: bool in [true, false]:
 		var ev := InputEventMouseButton.new()
 		ev.button_index = button
@@ -89,14 +99,14 @@ func _process(delta: float) -> void:
 	wait -= delta
 	if wait > 0.0:
 		return
-	# Os passos com captura extra do mapa ficam fora da sequência normal.
+	# The steps with an extra map capture stay out of the normal sequence.
 	if step == 17:
 		step = 169
 	elif step == 171:
 		step = 17
 	step += 1
 	wait = 0.5
-	var w: GameWorld = main.world
+	var w: GameWorld = Game.world
 	var hud: Hud = main.hud
 	var map: MapView = main.map
 	var panel: DivisionsPanel = hud._divisions if hud else null
@@ -105,36 +115,36 @@ func _process(delta: float) -> void:
 		1:
 			main._pick_start(w.by_iso["BRA"])
 		2:
-			_shot("d0_inicio")
+			_shot("d0_start")
 			main._begin()
 			main._set_speed(0)
 		3:
-			_shot("d0b_mundo")
-			# As duas fontes de fronteiras devem concordar sobre quem controla cada unidade.
+			_shot("d0b_world")
+			# The two sources of borders must agree on who controls each unit.
 			var differ := []
 			for u: Dictionary in subs.units.values():
 				var land: Country = map.country_at(u.center)
 				if land and land.iso != u.owner:
 					differ.append("%s(%s/%s)" % [u.name, u.owner, land.iso])
-			print("unidades em país diferente no mapa: %d  %s" % [differ.size(), ", ".join(differ.slice(0, 40))])
-			_check(differ.size() < subs.base_count * 0.02, "unidades coincidem com os países do mapa")
+			print("units in a different country on the map: %d  %s" % [differ.size(), ", ".join(differ.slice(0, 40))])
+			_check(differ.size() < subs.base_count * 0.02, "units match the countries on the map")
 			map._camera.position = w.player.center
 			map._camera.zoom = Vector2.ONE * 3.2
 			hud._desk.current_tab = hud._divisions_tab
 		4:
-			_check(map.unit_pick, "aba Divisões ativa a seleção de unidades")
-			_check(panel._tree_box.get_child_count() == 28, "árvore lista o país e as 27 unidades do Brasil")
-			_check(subs.get_type(panel.active_type).owner == "BRA", "tipos do painel são do país do jogador")
-			_shot("d1_cenario")
+			_check(map.unit_pick, "Divisions tab turns on unit selection")
+			_check(panel._tree_box.get_child_count() == 28, "tree lists the country and Brazil's 27 units")
+			_check(subs.get_type(panel.active_type).owner == "BRA", "panel types are those of the player's country")
+			_shot("d1_scenario")
 			panel._on_new_type()
 		5:
 			var mine := subs.types_of("BRA")
 			var edit: LineEdit = panel._types_box.get_child(mine.size() - 1).get_child(1)
-			_check(edit.has_focus(), "novo tipo abre com o nome em edição")
+			_check(edit.has_focus(), "new type opens with the name being edited")
 			edit.text = "Região Autônoma"
 			edit.release_focus()
 		6:
-			_check(subs.get_type(panel.active_type).name == "Região Autônoma", "tipo renomeado pelo campo")
+			_check(subs.get_type(panel.active_type).name == "Região Autônoma", "type renamed through the field")
 			_key(KEY_N)
 		7:
 			_check(map.drawing, "tecla N inicia o desenho")
@@ -142,51 +152,51 @@ func _process(delta: float) -> void:
 			_click(_screen(Vector2(90, -90)))
 			_click(_screen(Vector2(90, 0)))
 			_click(_screen(Vector2(0, 40)))
-			_check(map.draft.size() == 4, "vértices colocados por clique")
+			_check(map.draft.size() == 4, "vertices placed by click")
 			_move(_screen(Vector2(-60, -40)))
 		8:
-			_shot("d2_desenhando")
+			_shot("d2_drawing")
 			_click(_screen(Vector2(40, 40)), MOUSE_BUTTON_RIGHT)
-			_check(map.draft.size() == 3, "botão direito desfaz o último vértice")
+			_check(map.draft.size() == 3, "right click undoes the last vertex")
 			_key(KEY_ESCAPE)
 		9:
-			_check(not map.drawing and subs.custom_ids.is_empty(), "Esc cancela sem criar unidade")
-			_check(not main.modal_open, "Esc no desenho não abre o menu")
+			_check(not map.drawing and subs.custom_ids.is_empty(), "Esc cancels without creating a unit")
+			_check(not main.modal_open, "Esc during drawing does not open the menu")
 			hud.start_drawing()
 			_click(_screen(Vector2(-100, -100)))
 			_click(_screen(Vector2(-100, -100)))
-			_check(map.draft.size() == 1 and map.drawing, "fechar com 1 vértice é recusado")
+			_check(map.draft.size() == 1 and map.drawing, "closing with 1 vertex is refused")
 			_click(_screen(Vector2(100, -100)))
 			_click(_screen(Vector2(100, 0)))
 			_click(_screen(Vector2(0, -160)))
-			_check(map.draft.size() == 3, "aresta cruzada é recusada")
+			_check(map.draft.size() == 3, "crossed edge is refused")
 		10:
-			_shot("d3_recusa")
+			_shot("d3_refusal")
 			_click(_screen(Vector2(-100, 0)))
 			_click(_screen(Vector2(-100, -100)))
-			_check(subs.custom_ids.is_empty() and not map.drawing, "polígono sobre estados existentes é recusado no nível do país")
+			_check(subs.custom_ids.is_empty() and not map.drawing, "polygon over existing states is refused at the country level")
 			_check(panel._status.text.contains("Selecione uma unidade"), "mensagem orienta o jogador")
 		11:
-			# O primeiro clique seleciona o estado e o segundo, o município; desenha dentro dele.
+			# The first click selects the state and the second, the municipality; draws inside it.
 			_click(_screen(Vector2.ZERO))
 			state_id = panel.selected_unit
-			_check(state_id >= 0 and subs.units[state_id].owner == "BRA" and subs.units[state_id].parent == -1, "primeiro clique seleciona o estado")
+			_check(state_id >= 0 and subs.units[state_id].owner == "BRA" and subs.units[state_id].parent == -1, "first click selects the state")
 			state_name = subs.units[state_id].name
-			print("estado: ", state_name)
+			print("state: ", state_name)
 			_click(_screen(Vector2.ZERO))
 			mun_id = panel.selected_unit
-			_check(subs.units[mun_id].parent == state_id, "segundo clique desce para o município: " + String(subs.units[mun_id].name))
-			_check(panel._expanded.has(state_id), "lista abre o estado do município selecionado")
+			_check(subs.units[mun_id].parent == state_id, "second click goes down to the municipality:" + String(subs.units[mun_id].name))
+			_check(panel._expanded.has(state_id), "list opens the state of the selected municipality")
 			_click(_screen(Vector2.ZERO))
-			_check(panel.selected_unit == mun_id, "terceiro clique continua no município")
+			_check(panel.selected_unit == mun_id, "third click stays on the municipality")
 			hud.start_drawing()
 			_polygon([Vector2(-30, -30), Vector2(30, -30), Vector2(30, 30), Vector2(-30, 30)])
 		12:
-			_check(subs.custom_ids.size() == 1 and not map.drawing, "voltar ao primeiro ponto cria a unidade")
+			_check(subs.custom_ids.size() == 1 and not map.drawing, "going back to the first point creates the unit")
 			child_id = subs.custom_ids[0]
 			var child: Dictionary = subs.units[child_id]
-			print("criada: ", child.name)
-			_check(child.parent == mun_id, "unidade fica dentro do município selecionado")
+			print("created: ", child.name)
+			_check(child.parent == mun_id, "unit stays inside the selected municipality")
 			_check(subs.get_type(child.type).name == "Região Autônoma", "unidade usa o tipo ativo")
 			panel.select_unit(child_id)
 			panel._set_active_type(int(subs.types_of("BRA")[0].id))
@@ -194,39 +204,39 @@ func _process(delta: float) -> void:
 			hud.start_drawing()
 			_polygon([Vector2(-15, -15), Vector2(15, -15), Vector2(15, 15), Vector2(-15, 15)])
 		14:
-			_check(subs.custom_ids.size() == 2 and subs.depth_of(subs.custom_ids[1]) == 3, "quarto nível criado")
-			# Município do litoral: o polígono avança sobre o oceano e fica só a parte em terra.
+			_check(subs.custom_ids.size() == 2 and subs.depth_of(subs.custom_ids[1]) == 3, "fourth level created")
+			# Coastal municipality: the polygon advances over the ocean and only the part on land stays.
 			_click(_screen(Vector2(290, 0)))
 			_click(_screen(Vector2(290, 0)))
 			coast_id = panel.selected_unit
-			_check(coast_id >= 0 and subs.units[coast_id].parent != -1 and subs.chain_of(coast_id)[0] != state_id and subs.units[coast_id].base, "seleciona um município de outro estado")
+			_check(coast_id >= 0 and subs.units[coast_id].parent != -1 and subs.chain_of(coast_id)[0] != state_id and subs.units[coast_id].base, "selects a municipality of another state")
 			hud.start_drawing()
 			_polygon([Vector2(270, -20), Vector2(420, -20), Vector2(420, 40), Vector2(270, 40)])
 		15:
-			_check(subs.custom_ids.size() == 3, "unidade no litoral criada")
+			_check(subs.custom_ids.size() == 3, "coastal unit created")
 			var coast: Dictionary = subs.units[subs.custom_ids[2]]
 			var raw := 150.0 * 60.0 / pow(map._camera.zoom.x, 2.0)
-			print("costa: área %.1f do polígono de %.1f" % [coast.area, raw])
-			_check(coast.area < raw * 0.9, "polígono é recortado pelo município")
-			# Busca pelo nome e lista recolhida.
+			print("coast: area %.1f of the polygon of %.1f" % [coast.area, raw])
+			_check(coast.area < raw * 0.9, "polygon is clipped by the municipality")
+			# Search by name and collapsed list.
 			panel.select_unit(-1)
 			panel._search.text = "Belém"
 			panel._rebuild_tree()
-			_check(panel._tree_box.get_child_count() >= 1 and panel._tree_box.get_child_count() < 10, "busca acha Belém (%d)" % panel._tree_box.get_child_count())
-			_shot("d3b_busca")
+			_check(panel._tree_box.get_child_count() >= 1 and panel._tree_box.get_child_count() < 10, "search finds Belém (%d)" % panel._tree_box.get_child_count())
+			_shot("d3b_search")
 			panel._search.text = ""
 			panel._rebuild_tree()
-			# Estado estrangeiro: passar o mouse identifica, clicar abre o dossiê e não seleciona.
+			# Foreign state: hovering identifies, clicking opens the dossier and does not select.
 			panel.select_unit(state_id)
 			_move(_screen(Vector2(-260, 150)))
 		16:
-			_check(hud._hover_label.text.contains("Bolívia") or hud._hover_label.text.contains("Peru"), "hover mostra unidade estrangeira: " + hud._hover_label.text)
+			_check(hud._hover_label.text.contains("Bolívia") or hud._hover_label.text.contains("Peru"), "hover shows foreign unit:" + hud._hover_label.text)
 			_click(_screen(Vector2(-260, 150)))
-			_check(panel.selected_unit == -1 and hud._dossier.visible, "clique em unidade estrangeira abre o dossiê")
-			_check(hud._dossier_dyn.units.text != "0", "dossiê mostra as unidades do país: " + hud._dossier_dyn.units.text)
+			_check(panel.selected_unit == -1 and hud._dossier.visible, "clicking a foreign unit opens the dossier")
+			_check(hud._dossier_dyn.units.text != "0", "dossier shows the country's units:" + hud._dossier_dyn.units.text)
 			panel.select_unit(state_id)
 		17:
-			_shot("d4_hierarquia")
+			_shot("d4_hierarchy")
 			map._camera.position = _state_center(subs, "São Paulo")
 			map._camera.zoom = Vector2.ONE * 7.0
 		170:
@@ -240,48 +250,48 @@ func _process(delta: float) -> void:
 			map._camera.zoom = Vector2.ONE * 1.8
 			map._camera.position = w.usa.center
 		19:
-			_shot("d4c_eua")
+			_shot("d4c_usa")
 			map._camera.position = w.player.center
 			map._camera.zoom = Vector2.ONE * 3.2
 			subs.rename_unit(coast_id, "Litoral Renomeado")
 			main._save_game()
 		20:
-			var f := FileAccess.open(main.SAVE_PATH, FileAccess.READ)
+			var f := FileAccess.open(SaveService.path, FileAccess.READ)
 			print("save: %d KB" % (f.get_length() / 1024))
 			f.close()
 			main._load_game()
 		21:
-			var s2: Subdivisions = main.world.subdivisions
-			_check(s2.custom_ids.size() == 3 and s2.units.size() == s2.base_count + 3, "carregar restaura cenário e unidades")
+			var s2: Subdivisions = Game.world.subdivisions
+			_check(s2.custom_ids.size() == 3 and s2.units.size() == s2.base_count + 3, "loading restores scenario and units")
 			_check(s2.depth_of(s2.custom_ids[1]) == 3, "carregar restaura a hierarquia")
 			_check(s2.units[coast_id].name == "Litoral Renomeado", "carregar restaura o nome editado")
 			hud._desk.current_tab = hud._divisions_tab
-			hud._on_mode("inflacao")
+			hud._on_mode("inflation")
 		22:
-			_shot("d5_carregado_modo_dados")
-			hud._on_mode("politico")
+			_shot("d5_loaded_mode_data")
+			hud._on_mode("political")
 			panel.select_unit(state_id)
 			panel._ask_delete(panel.selected_unit)
 		23:
-			_shot("d6_confirmar")
+			_shot("d6_confirm")
 			for dim in main.modal_root.get_children():
 				if dim is ColorRect:
 					_press(dim, "Confirmar")
 		24:
-			var s2: Subdivisions = main.world.subdivisions
-			_check(not s2.units.has(state_id) and s2.custom_ids.size() == 1, "apagar o estado remove as unidades dentro dele")
-			# País e os 26 estados que sobraram, recolhidos.
-			_check(panel._tree_box.get_child_count() == 27, "árvore atualizada (%d)" % panel._tree_box.get_child_count())
-			_shot("d7_apagado")
+			var s2: Subdivisions = Game.world.subdivisions
+			_check(not s2.units.has(state_id) and s2.custom_ids.size() == 1, "deleting the state removes the units inside it")
+			# Country and the 26 states that were left, collapsed.
+			_check(panel._tree_box.get_child_count() == 27, "tree updated (%d)" % panel._tree_box.get_child_count())
+			_shot("d7_deleted")
 			main._set_speed(3)
 			wait = 4.0
 		25:
 			_dismiss()
 			print("fps com o jogo correndo: ", Engine.get_frames_per_second())
-			print("tempo por quadro: médio %.1f ms, máximo %.1f ms em %d quadros" % [frame_sum / maxi(frame_count, 1) * 1000.0, frame_max * 1000.0, frame_count])
+			print("frame time: average %.1f ms, maximum %.1f ms over %d frames" % [frame_sum / maxi(frame_count, 1) * 1000.0, frame_max * 1000.0, frame_count])
 			main._set_speed(0)
-			DirAccess.remove_absolute(ProjectSettings.globalize_path(main.SAVE_PATH))
-			print("RESULTADO: ", failures, " falhas")
+			SaveService.delete_files()
+			print("RESULT: ", failures, " failures")
 			get_tree().quit(1 if failures > 0 else 0)
 
 

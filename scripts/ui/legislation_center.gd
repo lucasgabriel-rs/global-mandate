@@ -1,7 +1,7 @@
 class_name LegislationCenter
 extends MarginContainer
-## Gerenciador de normas. A primeira aba junta o que se usa sempre: os códigos, os projetos em tramitação,
-## as normas em vigor e, por último, a lei avulsa com todos os blocos. Depois vêm Constituição, instituições,
+## Norm manager. The first tab joins what is always used: the codes, the projects in procedure,
+## the norms in force and, last, the standalone law with all the blocks. Then come Constitution, institutions,
 ## auditoria e tratados.
 
 const CODE_CARD := preload("res://scenes/ui/legislation/code_card.tscn")
@@ -18,6 +18,7 @@ const STATE_COLORS := {
 var main: Node
 var world: GameWorld
 var leg: Legislation
+var _last_sig := 0
 
 @onready var _tabs: TabContainer = %tabs
 @onready var _feedback: Label = %feedback
@@ -29,7 +30,7 @@ func current_tab() -> int:
 
 func setup(owner_main: Node, tab := 0, message := "") -> void:
 	main = owner_main
-	world = main.world
+	world = Game.world
 	leg = world.legislation
 	_tabs.current_tab = tab
 	_feedback.text = message
@@ -56,7 +57,7 @@ func setup(owner_main: Node, tab := 0, message := "") -> void:
 	%import_norm.pressed.connect(_import)
 	var filter: OptionButton = %state_filter
 	filter.add_item(tr("Todas"))
-	# O texto do item vem traduzido; o estado (em português, como fica na norma) vai na metadata.
+	# The item's text comes translated; the state (in Portuguese, as it stays in the norm) goes in the metadata.
 	filter.set_item_metadata(0, "")
 	for state: String in STATE_COLORS:
 		filter.add_item(tr(state))
@@ -81,10 +82,12 @@ func setup(owner_main: Node, tab := 0, message := "") -> void:
 		audit_filter.set_item_metadata(audit_filter.item_count - 1, kind)
 	audit_filter.item_selected.connect(func(_i): _fill_audit())
 	_fill_audit()
+	_last_sig = _signature()
 
 
 func _fill_codes() -> void:
 	var box: Control = %code_cards
+	_clear(box)
 	for code: LawCode in LawCodes.all():
 		var card: Control = CODE_CARD.instantiate()
 		card.name = "code_%s" % code.id
@@ -99,7 +102,7 @@ func _fill_codes() -> void:
 		status.text = tr("%d alteração(ões) em tramitação") % int(info.pending) if int(info.pending) > 0 else ""
 		var alter: Button = card.get_node("%alter")
 		alter.disabled = not leg.can(world, "present", code.norm_type)
-		alter.tooltip_text = tr(code.ementa) if not alter.disabled else tr("%s não pode apresentar %s.") % [tr(Legislation.ROLE_LABELS[leg.role(world)]), tr(Legislation.NORM_TYPES[code.norm_type].label)]
+		alter.tooltip_text = tr(code.summary) if not alter.disabled else tr("%s não pode apresentar %s.") % [tr(Legislation.ROLE_LABELS[leg.role(world)]), tr(Legislation.NORM_TYPES[code.norm_type].label)]
 		alter.pressed.connect(_alter_code.bind(code.id))
 		var read: Button = card.get_node("%read")
 		read.visible = not norm.is_empty()
@@ -107,8 +110,43 @@ func _fill_codes() -> void:
 		box.add_child(card)
 
 
+func _clear(box: Control) -> void:
+	for child in box.get_children():
+		box.remove_child(child)
+		child.queue_free()
+
+
+## Chamado pelo HUD enquanto a janela está aberta. Só refaz as listas quando o estado da legislação mudou,
+## para não destruir os botões no meio de um clique.
+func refresh() -> void:
+	if leg == null:
+		return
+	var sig := _signature()
+	if sig == _last_sig:
+		return
+	_last_sig = sig
+	_fill_codes()
+	_fill_norms()
+	_fill_process()
+	_fill_treaties()
+	_fill_institutions()
+	_fill_audit()
+	(%role_note as Label).text = tr("Você atua como %s. Fundo de %s: %s.") % [tr(Legislation.ROLE_LABELS[leg.role(world)]), world.politics.player_party(world).get("short", tr("seu partido")), UiKit.millions(world.politics.party_fund(world))]
+
+
+func _signature() -> int:
+	var parts := [leg.audit.size(), leg.norms.size(), leg.role(world), world.politics.party_fund(world)]
+	for id in leg.norms:
+		var norm: Dictionary = leg.norms[id]
+		var process: Dictionary = norm.get("process", {})
+		parts.append([id, norm.state, process.get("waiting_player", false), process.get("log", []).size()])
+	for t: Dictionary in world.treaties.of_country(leg.iso):
+		parts.append([t.id, t.state])
+	return hash(parts)
+
+
 func _alter_code(id: String) -> void:
-	# Enquanto o Código Tributário não tem texto próprio, alterar é mudar o antigo, feito só de alíquotas.
+	# While the Tax Code has no text of its own, amending is changing the old one, made only of tax rates.
 	var legacy: Dictionary = leg.code_card(id).norm
 	var bill := leg.start_change(world, legacy) if leg.code_norm(id).is_empty() and not legacy.is_empty() else leg.start_code_bill(world, id)
 	if bill.is_empty():
@@ -158,6 +196,7 @@ func _fill_norms() -> void:
 
 func _fill_process() -> void:
 	var box: Control = %process_rows
+	_clear(box)
 	var list := leg.in_process()
 	(%process_empty as Control).visible = list.is_empty()
 	(%process_count as Label).text = tr("%d projeto(s)") % list.size() if not list.is_empty() else ""
@@ -212,7 +251,7 @@ func _sanction(norm: Dictionary, approve: bool) -> void:
 	main.reopen_legislation(0, r.msg)
 
 
-# --- Constituição --------------------------------------------------------------------
+# --- Constitution --------------------------------------------------------------------
 
 func _fill_constitution_versions() -> void:
 	var pick: OptionButton = %version_pick
@@ -260,7 +299,7 @@ func _show_constitution() -> void:
 	(%constitution_text as RichTextLabel).text = "\n\n".join(lines)
 
 
-# --- Instituições e auditoria ------------------------------------------------------------
+# --- Institutions and audit ------------------------------------------------------------
 
 func _fill_institutions() -> void:
 	var rules := []

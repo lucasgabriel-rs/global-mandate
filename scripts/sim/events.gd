@@ -1,28 +1,32 @@
 class_name WorldEvents
 extends RefCounted
-## Choques exógenos e dilemas de governo. Cada dilema oferece escolhas com custos reais.
+## Exogenous shocks and government dilemmas. Each dilemma offers choices with real costs.
 
-## Sorteio mensal de choques e dilemas, desligado por enquanto. O menu debug ainda dispara cada um.
-const RANDOM_EVENTS := false
+## Monthly draw of shocks and dilemmas, scaled by the player's choice (GameWorld.event_freq).
+## The debug menu fires each one regardless.
+const EVENT_RATE := {"off": 0.0, "rare": 0.5, "normal": 1.0}
+## Chance per month of a government dilemma at "normal" (about one a year).
+const DILEMMA_CHANCE := 1.0 / 12.0
 
 
 static func step_month(world: GameWorld) -> void:
 	var rng := world.rng
-	if RANDOM_EVENTS:
-		# Choques globais raros, com frequência próxima da histórica.
-		if rng.randf() < 1.0 / (12.0 * 4.0):
+	var k: float = float(EVENT_RATE.get(world.event_freq, 0.0))
+	if k > 0.0:
+		# Rare global shocks, with frequency close to the historical one.
+		if rng.randf() < 1.0 / (12.0 * 4.0) * k:
 			_drought(world)
-		if rng.randf() < 1.0 / (12.0 * 35.0) and world.year_float() > world.start_year + 2.0:
+		if rng.randf() < 1.0 / (12.0 * 35.0) * k and world.year_float() > world.start_year + 2.0:
 			_pandemic(world)
-		if rng.randf() < 1.0 / (12.0 * 9.0):
+		if rng.randf() < 1.0 / (12.0 * 9.0) * k:
 			_supply_shock(world)
-		if rng.randf() < 1.0 / (12.0 * 6.0):
+		if rng.randf() < 1.0 / (12.0 * 6.0) * k:
 			_tech_wave(world)
-		if rng.randf() < 1.0 / 14.0:
+		if rng.randf() < 1.0 / 14.0 * k:
 			_regional_disaster(world)
-		if rng.randf() < 1.0 / 18.0:
+		if rng.randf() < 1.0 / 18.0 * k:
 			_mass_protests(world)
-	# OPEP+ administra a oferta conforme o preço real.
+	# OPEC+ manages supply according to the real price.
 	var rel := world.markets.relative_price(Markets.OIL, world)
 	if rel < 0.82 and world.markets.opec_quota < 0.07:
 		world.markets.opec_quota += 0.01
@@ -30,7 +34,7 @@ static func step_month(world: GameWorld) -> void:
 			world.emit_news(TranslationServer.translate("OPEP+ corta produção para sustentar o preço do petróleo."), "economia", null)
 	elif rel > 1.2 and world.markets.opec_quota > -0.03:
 		world.markets.opec_quota -= 0.01
-	# Gargalo de Ormuz: alta probabilidade só com Irã em conflito direto.
+	# Hormuz bottleneck: high probability only with Iran in direct conflict.
 	var iran: Country = world.by_iso.get("IRN")
 	if iran and iran.alive:
 		if world.markets.chokepoint == 0.0 and world.diplomacy.in_war(iran.idx) and rng.randf() < 0.1:
@@ -40,7 +44,7 @@ static func step_month(world: GameWorld) -> void:
 		elif world.markets.chokepoint > 0.0 and not world.diplomacy.in_war(iran.idx):
 			world.markets.chokepoint = 0.0
 			world.emit_news(TranslationServer.translate("Estreito de Ormuz reaberto ao tráfego comercial."), "economia", iran)
-	if RANDOM_EVENTS and world.governed() and rng.randf() < 1.0 / 7.0:
+	if k > 0.0 and world.governed() and rng.randf() < DILEMMA_CHANCE * k:
 		_player_dilemma(world)
 
 
@@ -107,16 +111,19 @@ static func _tech_wave(world: GameWorld) -> void:
 	world.emit_news(TranslationServer.translate("Salto em inteligência artificial eleva produtividade em economias avançadas."), "economia", null)
 
 
+## A living country other than the governed one, or null when 12 draws find none.
 static func _pick_country(world: GameWorld) -> Country:
 	for attempt in 12:
 		var c: Country = world.countries[world.rng.randi_range(0, world.countries.size() - 1)]
 		if c.alive and c != world.governed():
 			return c
-	return world.countries[0]
+	return null
 
 
 static func _regional_disaster(world: GameWorld) -> void:
 	var c := _pick_country(world)
+	if c == null:
+		return
 	var hit := world.rng.randf_range(0.005, 0.03)
 	c.capital *= 1.0 - hit
 	c.demand_shock -= hit * 0.6
@@ -127,6 +134,8 @@ static func _regional_disaster(world: GameWorld) -> void:
 
 static func _mass_protests(world: GameWorld) -> void:
 	var c := _pick_country(world)
+	if c == null:
+		return
 	if c.stability > 0.5 and world.rng.randf() < 0.7:
 		return
 	c.unrest = minf(c.unrest + 0.35, 1.0)
