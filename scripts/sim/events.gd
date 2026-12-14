@@ -111,16 +111,19 @@ static func _tech_wave(world: GameWorld) -> void:
 	world.emit_news(TranslationServer.translate("Salto em inteligência artificial eleva produtividade em economias avançadas."), "economia", null)
 
 
+## A living country other than the governed one, or null when 12 draws find none.
 static func _pick_country(world: GameWorld) -> Country:
 	for attempt in 12:
 		var c: Country = world.countries[world.rng.randi_range(0, world.countries.size() - 1)]
 		if c.alive and c != world.governed():
 			return c
-	return world.countries[0]
+	return null
 
 
 static func _regional_disaster(world: GameWorld) -> void:
 	var c := _pick_country(world)
+	if c == null:
+		return
 	var hit := world.rng.randf_range(0.005, 0.03)
 	c.capital *= 1.0 - hit
 	c.demand_shock -= hit * 0.6
@@ -131,6 +134,8 @@ static func _regional_disaster(world: GameWorld) -> void:
 
 static func _mass_protests(world: GameWorld) -> void:
 	var c := _pick_country(world)
+	if c == null:
+		return
 	if c.stability > 0.5 and world.rng.randf() < 0.7:
 		return
 	c.unrest = minf(c.unrest + 0.35, 1.0)
