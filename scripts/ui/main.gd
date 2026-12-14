@@ -71,6 +71,8 @@ var _start_button: Button
 var _start_unit: OptionButton
 var _start_title: Label
 var _difficulty := "normal"
+## Random event frequency chosen on the start screen (see WorldEvents.EVENT_RATE).
+var _events := "normal"
 var _autotest := ""
 var _rate_clock := 0.0
 var _rate_usec := 0
@@ -345,6 +347,14 @@ func _build_start_screen() -> void:
 	for k: String in diff_buttons:
 		diff_buttons[k].pressed.connect(style_diff.bind(k))
 	style_diff.call("normal")
+	var event_buttons := {"off": start_screen.get_node("%events_off"), "rare": start_screen.get_node("%events_rare"), "normal": start_screen.get_node("%events_normal")}
+	var style_events := func(sel: String):
+		_events = sel
+		for k: String in event_buttons:
+			(event_buttons[k] as Button).add_theme_color_override("font_color", UiKit.ACCENT if k == sel else UiKit.TEXT)
+	for k: String in event_buttons:
+		event_buttons[k].pressed.connect(style_events.bind(k))
+	style_events.call("normal")
 	_start_button.pressed.connect(func(): _open_creator(Character.random(world.rng, _start_pick.iso, _start_pick.region), func(ch):
 		if _start_unit.selected > 0:
 			_begin_governor(ch, int(_start_unit.get_item_metadata(_start_unit.selected)))
@@ -444,6 +454,7 @@ func _begin_governor(character: Dictionary, unit_id: int) -> void:
 	if _start_pick == null:
 		return
 	world.leader = character if not character.is_empty() else Character.random(world.rng, _start_pick.iso, _start_pick.region)
+	world.event_freq = _events
 	if not world.set_governor(unit_id, _difficulty).ok:
 		return
 	world.diplomacy.update_prod_factors(world)
@@ -458,6 +469,7 @@ func _begin(character := {}, choice := {}) -> void:
 	if _start_pick == null:
 		return
 	world.leader = character if not character.is_empty() else Character.random(world.rng, _start_pick.iso, _start_pick.region)
+	world.event_freq = _events
 	world.set_player(_start_pick, _difficulty)
 	_apply_party_choice(choice, true)
 	world.diplomacy.update_prod_factors(world)

@@ -1091,6 +1091,22 @@ msgstr ""
 msgid "Difícil"
 msgstr ""
 
+#: scenes/ui/start_screen.tscn
+msgid "EVENTOS ALEATÓRIOS"
+msgstr ""
+
+#: scenes/ui/start_screen.tscn
+msgid "Desligados"
+msgstr ""
+
+#: scenes/ui/start_screen.tscn
+msgid "Raros"
+msgstr ""
+
+#: scenes/ui/start_screen.tscn
+msgid "Normais"
+msgstr ""
+
 #: scenes/ui/start_screen.tscn:549 scripts/sim/state_gov.gd:210 scripts/sim/world.gd:567 scripts/ui/main.gd:439
 msgid "Assumir o governo"
 msgstr ""

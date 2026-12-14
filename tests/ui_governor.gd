@@ -61,6 +61,10 @@ func _run() -> void:
 			picker.select(i)
 			picker.item_selected.emit(i)
 	_check(unit_id >= 0, "São Paulo is on the list")
+	# Random events default to "normal"; the player's pick reaches the world.
+	_check(main._events == "normal", "random events start on normal")
+	main.start_screen.get_node("%events_rare").pressed.emit()
+	_check(main._events == "rare", "the events buttons change the choice")
 	main._start_button.pressed.emit()
 	await _wait()
 	_top().get_node("%Confirm").pressed.emit()
@@ -70,6 +74,7 @@ func _run() -> void:
 	var hud: Hud = main.hud
 	var dock: Dock = hud._dock
 	_check(w.role() == "governor" and w.governor.unit_id == unit_id, "the match starts as the governor of the chosen unit")
+	_check(w.event_freq == "rare", "the chosen event frequency reaches the world")
 	hud.refresh(true)
 	await _wait()
 	for n: String in HIDDEN_ITEMS:

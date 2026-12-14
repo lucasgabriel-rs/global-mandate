@@ -531,6 +531,42 @@ focus_mode = 0
 mouse_default_cursor_shape = 2
 text = "Difícil"
 
+[node name="Events" type="Label" parent="Panel/Column"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.54509807, 0.63529414, 0.6862745, 1)
+theme_override_constants/line_spacing = 0
+theme_override_font_sizes/font_size = 11
+text = "EVENTOS ALEATÓRIOS"
+
+[node name="EventsRow" type="HBoxContainer" parent="Panel/Column"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 4
+
+[node name="events_off" type="Button" parent="Panel/Column/EventsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+mouse_default_cursor_shape = 2
+text = "Desligados"
+
+[node name="events_rare" type="Button" parent="Panel/Column/EventsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+mouse_default_cursor_shape = 2
+text = "Raros"
+
+[node name="events_normal" type="Button" parent="Panel/Column/EventsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+mouse_default_cursor_shape = 2
+text = "Normais"
+
 [node name="start_unit" type="OptionButton" parent="Panel/Column"]
 unique_name_in_owner = true
 visible = false

@@ -67,7 +67,7 @@ At normal speed (1x) one game day passes per real second; at 2x, two days, and a
 
 The **+7 dias** and **+30 dias** buttons run the same daily simulation without waiting for the clock and show a summary with the country's indicators and the news of the period. A decision that comes up midway pauses the skip, which resumes after you answer.
 
-Random events (drought, pandemic, disasters, protests, technology boom, supply shock and government dilemmas) are turned off for now, in `RANDOM_EVENTS` in `events.gd`, and can be triggered from the debug menu. AI decisions (including proposals and threats to the player), elections, economic crises computed by the model and daily market moves are still active.
+Random events (drought, pandemic, disasters, protests, technology boom, supply shock and government dilemmas) are chosen on the start screen: off, rare or normal (about one government dilemma a year; the default). The choice is saved with the game. A governor receives the global shocks and the news but no dilemmas yet. The debug menu can still trigger each event by hand. AI decisions (including proposals and threats to the player), elections, economic crises computed by the model and daily market moves are still active.
 
 ## Economy
 
